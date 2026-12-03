@@ -298,6 +298,16 @@ export function buildRoomLightEvaluation(
   return includeCabinet ? source + '\n' + cabinetDirectGLSL : source;
 }
 
+function neutralWhiteTexture(colorSpace: T.ColorSpace) {
+  const tex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, T.RGBAFormat);
+  tex.colorSpace = colorSpace;
+  tex.minFilter = T.NearestFilter;
+  tex.magFilter = T.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function roomVisibility(
   roots: T.Object3D[],
   initial: Environment,
@@ -307,6 +317,8 @@ export function roomVisibility(
   const controller = new AbortController();
   const bounce = roomIrradiance(controller.signal);
   bounce.update(initial, 0);
+  const neutralWhiteSrgb = neutralWhiteTexture(T.SRGBColorSpace);
+  const neutralWhiteLinear = neutralWhiteTexture(T.NoColorSpace);
   function texture(data: Uint8Array<ArrayBuffer>, width: number, height: number, depth: number) {
     const field = new T.Data3DTexture(data, width, height, depth);
     field.format = T.RGBAFormat;
@@ -322,6 +334,7 @@ export function roomVisibility(
   const options =
     typeof location === 'undefined' ? undefined : new URLSearchParams(location.search);
   const sharedReflections = options?.get('studio-reflections') !== 'split';
+  const consolidateMaterials = options?.get('studio-uber-materials') !== 'off';
   const lighting = options?.get('studio-lighting');
   const leanKernel = options?.get('studio-light-kernel') === 'lean';
   const matteLighting = lighting === 'matte';
@@ -405,11 +418,42 @@ export function roomVisibility(
           configurable: true,
         });
       }
+      const stillPhysical = physical !== undefined && !simplifyPhysical;
+      const canConsolidate =
+        consolidateMaterials &&
+        !stillPhysical &&
+        standard.alphaMap === null &&
+        standard.bumpMap === null &&
+        standard.displacementMap === null &&
+        standard.userData.studioNoConsolidate !== true &&
+        (standard.map === null || standard.map.channel === 0) &&
+        (standard.roughnessMap === null || standard.roughnessMap.channel === 0) &&
+        (standard.metalnessMap === null || standard.metalnessMap.channel === 0) &&
+        (standard.normalMap === null || standard.normalMap.channel === 0);
+      const originalMaps = canConsolidate
+        ? {
+            map: standard.map,
+            roughnessMap: standard.roughnessMap,
+            metalnessMap: standard.metalnessMap,
+          }
+        : undefined;
+      if (canConsolidate) {
+        if (standard.map === null) standard.map = neutralWhiteSrgb;
+        if (standard.roughnessMap === null) standard.roughnessMap = neutralWhiteLinear;
+        if (standard.metalnessMap === null) standard.metalnessMap = neutralWhiteLinear;
+      }
       const localReflections = standard.metalness > 0.1 || standard.roughness < 0.46;
       const reflectionProjection = { value: localReflections };
       const cabinet = standard.userData.studioCabinetSpots as CabinetSpotBinding | undefined;
       restore.push(() => {
         standard.dispose();
+        if (originalMaps) {
+          if (standard.map === neutralWhiteSrgb) standard.map = originalMaps.map;
+          if (standard.roughnessMap === neutralWhiteLinear)
+            standard.roughnessMap = originalMaps.roughnessMap;
+          if (standard.metalnessMap === neutralWhiteLinear)
+            standard.metalnessMap = originalMaps.metalnessMap;
+        }
         if (originalPhysical && physical) {
           physical.type = originalPhysical.type;
           delete (physical as { isMeshPhysicalMaterial?: boolean }).isMeshPhysicalMaterial;
@@ -567,6 +611,8 @@ ${cabinet ? cabinetUniformsGLSL : ''}` +
       bounce.dispose();
       uniform.value.dispose();
       restore.forEach((reset) => reset());
+      neutralWhiteSrgb.dispose();
+      neutralWhiteLinear.dispose();
     },
   };
 }

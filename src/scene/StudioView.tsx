@@ -1,7 +1,9 @@
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import * as T from 'three';
-import { createStudioLoadingManager } from './asset-loading';
+import { createStudioLoadingManager, defaultStudioLoadingManager } from './asset-loading';
+import { hasParts, loadParts } from './blender-library';
+import { preloadZoneArchives } from './display-model';
 import { initStudioKtx2 } from './ktx2-loader';
 import type { Environment } from '../app/environment';
 import { ceilingLightLevel, type HomeLightId } from '../app/home-lights';
@@ -117,6 +119,7 @@ type RigProps = Props & {
   firstPicture: RefObject<FirstPicture>;
   detailRevision: RefObject<number>;
   interacting: RefObject<boolean>;
+  earlyPrewarmReady: RefObject<boolean>;
   assetsReady: RefObject<boolean>;
   forceAllZones: RefObject<boolean>;
   preparedReflection: RefObject<PreparedReflection | null>;
@@ -405,14 +408,24 @@ function CameraRig(
             .catch(() => {});
     roomMaterials.current = visibility;
     reflections.current = reflectionMap;
+    const reflectionSelectPromise = props.fullPrewarm
+      ? reflectionMap.select(live.current.environment.night, live.current.environment.quality, {
+          skipPreview: true,
+        })
+      : Promise.resolve();
     const reflectionPromise = props.fullPrewarm
       ? Promise.all([
-          reflectionMap.select(live.current.environment.night, live.current.environment.quality, {
-            skipPreview: true,
-          }),
+          reflectionSelectPromise,
           reflectionMap.preload(live.current.environment.quality),
         ]).then(() => {})
       : Promise.resolve();
+    if (props.fullPrewarm) {
+      void reflectionSelectPromise.then(() => {
+        if (surfaceAbort.signal.aborted || props.assetsReady.current) return;
+        visibility.prepareMaterials();
+        props.earlyPrewarmReady.current = true;
+      });
+    }
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
     renderer.shadowMap.type = T.PCFShadowMap;
@@ -1183,9 +1196,33 @@ function CameraRig(
   useEffect(() => {
     const inspect = model.setAtlasInspection;
     if (!inspect || !props.roomVisible || props.mode !== 'map') return;
-    inspect(true);
+    inspect(true, gl);
     return () => inspect(false);
-  }, [model, props.mode, props.roomVisible]);
+  }, [gl, model, props.mode, props.roomVisible]);
+
+  useEffect(() => {
+    const preload = model.preloadAtlasDetail;
+    if (!preload || !props.roomVisible || !shaded) return;
+    let cancelled = false;
+    let cancelIdle = () => {};
+    void model.rearReady.then(() => {
+      if (cancelled) return;
+      const run = () => {
+        if (!cancelled) preload(gl);
+      };
+      if (typeof window.requestIdleCallback === 'function') {
+        const idle = window.requestIdleCallback(run, { timeout: 600 });
+        cancelIdle = () => window.cancelIdleCallback(idle);
+      } else {
+        const timer = window.setTimeout(run, 120);
+        cancelIdle = () => window.clearTimeout(timer);
+      }
+    });
+    return () => {
+      cancelled = true;
+      cancelIdle();
+    };
+  }, [gl, model, props.roomVisible, shaded]);
 
   useEffect(() => {
     if (!props.roomVisible || !shaded) return;
@@ -1787,7 +1824,7 @@ function StudioRoom({
         deferBookBacks: query.get('studio-startup') !== 'eager-books',
         prioritizeRear: rearMode === 'priority' || rearMode === 'early',
         preloadInspection: query.get('studio-details') === 'preload',
-        atlasDetailOnInspect: query.get('studio-atlas-detail') === 'on-inspect',
+        atlasDetailOnInspect: query.get('studio-atlas-detail') !== 'eager',
         mergeFirst: query.get('studio-batching') !== 'transform-first',
         deferWaterMotion,
         windowOnlyWater: nativeLow && waterMotion === 'window',
@@ -1800,7 +1837,7 @@ function StudioRoom({
   });
   const { firstFrame } = startup;
   const [assembly, setAssembly] = useState<Assembly | null>(() => {
-    if (startup.sliced) return null;
+    if (startup.sliced || !hasParts('studio')) return null;
     initStudioKtx2(gl);
     if (!startup.fullPrewarm) firstFrame.warm(gl);
     const { assets, manager, frontReady } = assemblyLoading();
@@ -1812,41 +1849,78 @@ function StudioRoom({
   });
   const [failure, setFailure] = useState<{ error: unknown }>();
   const readiness = useRef<Promise<void> | null>(null);
+  const startedSync = useRef(assembly !== null);
 
   useEffect(() => {
-    if (!startup.sliced) return;
+    if (startedSync.current) return;
     initStudioKtx2(gl);
     if (!startup.fullPrewarm) firstFrame.warm(gl);
-    const { assets, manager, frontReady } = assemblyLoading();
-    const steps = buildStudioSteps(manager, startup.environment, startup.options);
-    let frame = requestAnimationFrame(advance);
-    let started = false;
+    if (startup.fullPrewarm) {
+      // Begin downloading & decoding all 4 spatial zone archives and workshop tools
+      // in parallel while room-parts.bpk finishes inflating.
+      preloadZoneArchives(defaultStudioLoadingManager);
+      void loadParts('workshop').catch(() => {});
+    }
+    let cancelled = false;
+    let frame = 0;
     let complete = false;
 
-    function advance() {
-      try {
-        if (!started) {
-          started = true;
+    const buildNow = () => {
+      if (cancelled) return;
+      const { assets, manager, frontReady } = assemblyLoading();
+      if (!startup.sliced) {
+        try {
           performance.mark('studio-room-build-start');
-        }
-        const deadline = performance.now() + 5;
-        do {
-          const step = steps.next();
-          if (!step.done) continue;
-          const model = step.value;
+          const model = buildStudio(manager, startup.environment, startup.options);
           complete = true;
           performance.mark('studio-room-built');
           firstFrame.windowSlats.value = model.slats;
           setAssembly({ model, assets, frontReady });
-          return;
-        } while (performance.now() < deadline);
-        frame = requestAnimationFrame(advance);
-      } catch (error) {
-        setFailure({ error });
+        } catch (error) {
+          setFailure({ error });
+        }
+        return;
       }
+      const steps = buildStudioSteps(manager, startup.environment, startup.options);
+      let started = false;
+
+      function advance() {
+        if (cancelled) return;
+        try {
+          if (!started) {
+            started = true;
+            performance.mark('studio-room-build-start');
+          }
+          const deadline = performance.now() + 5;
+          do {
+            const step = steps.next();
+            if (!step.done) continue;
+            const model = step.value;
+            complete = true;
+            performance.mark('studio-room-built');
+            firstFrame.windowSlats.value = model.slats;
+            setAssembly({ model, assets, frontReady });
+            return;
+          } while (performance.now() < deadline);
+          frame = requestAnimationFrame(advance);
+        } catch (error) {
+          setFailure({ error });
+        }
+      }
+
+      frame = requestAnimationFrame(advance);
+    };
+
+    if (hasParts('studio')) {
+      buildNow();
+    } else {
+      void loadParts('studio').then(buildNow, (error) => {
+        if (!cancelled) setFailure({ error });
+      });
     }
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(frame);
       if (!complete) firstFrame.dispose();
     };
@@ -1901,6 +1975,7 @@ function StudioRoom({
         interacting={props.interacting}
         cssGrade={props.cssGrade}
         fullPrewarm={startup.fullPrewarm}
+        earlyPrewarmReady={props.earlyPrewarmReady}
         assetsReady={props.assetsReady}
         forceAllZones={props.forceAllZones}
         onPrewarmProgress={props.onProgress}
@@ -1936,6 +2011,7 @@ export default function StudioView(props: Props) {
     !gradeMode.legacyOutput && !(gradeMode.legacyGtao && props.environment.quality === 'high');
   const detailRevision = useRef(0);
   const interacting = useRef(false);
+  const earlyPrewarmReady = useRef(false);
   const assetsReady = useRef(false);
   const forceAllZones = useRef(false);
   const [lowScale, setLowScale] = useState(props.initialLowScale);
@@ -1995,6 +2071,7 @@ export default function StudioView(props: Props) {
           firstPicture={firstPicture}
           detailRevision={detailRevision}
           interacting={interacting}
+          earlyPrewarmReady={earlyPrewarmReady}
           assetsReady={assetsReady}
           forceAllZones={forceAllZones}
           preparedReflection={preparedReflection}

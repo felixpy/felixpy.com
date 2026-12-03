@@ -1,8 +1,9 @@
-import { createReadStream, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright';
 import { isImmutableAssetPath } from '../../src/app/asset-url.ts';
+import { prepareBrotliPayload } from '../deploy/brotli-asset.mjs';
 
 const distDir = resolve(process.cwd(), 'dist');
 const profileDir = resolve(process.cwd(), '.review', 'audit-profile');
@@ -34,6 +35,7 @@ function cacheHeaderFor(urlPath) {
 }
 
 function startStaticServer() {
+  const brotliCache = new Map();
   return new Promise((resolveServer) => {
     const server = createServer((req, res) => {
       const cleanPath = (req.url || '/').split('?')[0];
@@ -42,15 +44,48 @@ function startStaticServer() {
         filePath = join(distDir, 'index.html');
       }
       const stat = statSync(filePath);
-      const etag = `"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+      const fallbackMime = mimeTypes[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
       const cacheControl = cacheHeaderFor(cleanPath);
+      const accept = String(req.headers['accept-encoding'] ?? '');
+      if (accept.includes('br') && isImmutableAssetPath(cleanPath)) {
+        let cached = brotliCache.get(cleanPath);
+        if (cached === undefined) {
+          const br = prepareBrotliPayload(cleanPath, readFileSync(filePath), fallbackMime, 11);
+          cached = br
+            ? {
+                body: br.body,
+                contentType: br.contentType,
+                etag: `"br-${br.body.byteLength}-${Math.floor(stat.mtimeMs)}"`,
+              }
+            : null;
+          brotliCache.set(cleanPath, cached);
+        }
+        if (cached) {
+          if (req.headers['if-none-match'] === cached.etag) {
+            res.writeHead(304, { ETag: cached.etag, 'Cache-Control': cacheControl });
+            res.end();
+            return;
+          }
+          res.writeHead(200, {
+            'Content-Type': cached.contentType,
+            'Content-Encoding': 'br',
+            'Content-Length': cached.body.byteLength,
+            ETag: cached.etag,
+            'Cache-Control': cacheControl,
+            Vary: 'Accept-Encoding',
+          });
+          res.end(cached.body);
+          return;
+        }
+      }
+      const etag = `"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
       if (req.headers['if-none-match'] === etag) {
         res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
         res.end();
         return;
       }
       const headers = {
-        'Content-Type': mimeTypes[extname(filePath).toLowerCase()] ?? 'application/octet-stream',
+        'Content-Type': fallbackMime,
         'Content-Length': stat.size,
         ETag: etag,
         'Cache-Control': cacheControl,
