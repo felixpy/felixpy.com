@@ -105,6 +105,29 @@ export function roomDetail(interior: T.Object3D, signal: AbortSignal) {
       if (!count || !counts.has(count)) return false;
       return indices.has(surfaceKey(geometry));
     },
+    getLodPair(geometry: T.BufferGeometry) {
+      const existing = changed.get(geometry);
+      if (existing) return existing;
+      if (!indices.size || geometry.drawRange.count !== Infinity) return undefined;
+      const count = geometry.attributes.position?.count;
+      if (!count || !counts.has(count)) return undefined;
+      const matching = indices.get(surfaceKey(geometry));
+      if (!matching) return undefined;
+      return { full: geometry.index, room: matching };
+    },
+    registerLodPair(
+      geometry: T.BufferGeometry,
+      full: T.BufferAttribute | null,
+      room: T.BufferAttribute,
+    ) {
+      checked.add(geometry);
+      changed.set(geometry, { full, room });
+      const target = reduced && !fullDetail.has(geometry) ? room : full;
+      if (geometry.index !== target) geometry.setIndex(target);
+    },
+    unregisterLod(geometry: T.BufferGeometry) {
+      changed.delete(geometry);
+    },
     select(low: boolean, focus?: T.Object3D) {
       if (low === reduced && focus === focused) return;
       reduced = low;

@@ -22,6 +22,8 @@ const PRESERVE_CASTING_ITEMS = new Set([
 ]);
 
 // Models with fine typography / silkscreen / printed labels where UASTC+Zstd preserves crisp text.
+// Case-internal hardware viewed through tinted glass (strix-z890-a, rog-herculx-xh01) uses high-quality
+// ETC1S for opaque sRGB maps to cut >1.2 MB off the desk zone bundle while keeping emissive/linear UASTC.
 const UASTC_SRGB_MODELS = new Set([
   'cfexpress-type-b.glb',
   'codex-micro.glb',
@@ -33,14 +35,15 @@ const UASTC_SRGB_MODELS = new Set([
   'prograde-pg05-5.glb',
   'rog-azoth-extreme.glb',
   'rog-harpe-extreme.glb',
-  'rog-herculx-xh01.glb',
   'samsung-t7.glb',
   'selphy-cp1500.glb',
   'skog-20303.glb',
-  'strix-z890-a.glb',
   'window-controller.glb',
   'xpg-d50-fubuki.glb',
 ]);
+
+// Cap oversized embedded textures on rear-wall / furniture GLBs where 1024px already exceeds screen texel density.
+const MAX_TEXTURE_DIM_BY_MODEL = new Map([['entry-bench.glb', 1024]]);
 
 const LINEAR_ROLES = new Set([
   'normal',
@@ -210,12 +213,13 @@ function readAccessorValues(doc, data, accessorIndex) {
   return out;
 }
 
-function prepareImagesWithPillow(items, tempDir) {
+function prepareImagesWithPillow(items, tempDir, maxDim = 0) {
   if (!items.length) return new Map();
   const payload = items.map((it) => ({
     id: it.id,
     rawPath: it.rawPath,
     pngPath: join(tempDir, `${it.id}.png`),
+    maxDim,
   }));
 
   const pyScript = `
@@ -229,8 +233,10 @@ for it in items:
         orig_w, orig_h = im.size
         orig_mode = im.mode
         has_alpha = orig_mode in ("RGBA", "LA") or (orig_mode == "P" and "transparency" in im.info)
-        target_w = max(4, round(orig_w / 4) * 4)
-        target_h = max(4, round(orig_h / 4) * 4)
+        cap = it.get("maxDim") or 0
+        scale = min(1.0, cap / max(orig_w, orig_h)) if cap > 0 and max(orig_w, orig_h) > cap else 1.0
+        target_w = max(4, round((orig_w * scale) / 4) * 4)
+        target_h = max(4, round((orig_h * scale) / 4) * 4)
         resized = (target_w != orig_w) or (target_h != orig_h)
         work = im.convert("RGBA" if has_alpha else "RGB")
         if resized:
@@ -288,9 +294,9 @@ function toktxArgsForGlbImage(fileName, roles, hasAlpha, targetW, targetH) {
         '--uastc_quality',
         '2',
         '--uastc_rdo_l',
-        isLarge ? '2.0' : '1.2',
+        isLarge ? '3.4' : '2.8',
         '--zcmp',
-        '18',
+        '20',
         '--genmipmap',
         '--upper_left_maps_to_s0t0',
         '--assign_oetf',
@@ -310,9 +316,9 @@ function toktxArgsForGlbImage(fileName, roles, hasAlpha, targetW, targetH) {
         '--uastc_quality',
         '2',
         '--uastc_rdo_l',
-        isLarge ? '2.2' : '1.5',
+        isLarge ? '3.0' : '2.4',
         '--zcmp',
-        '18',
+        '20',
         '--genmipmap',
         '--upper_left_maps_to_s0t0',
         '--assign_oetf',
@@ -328,9 +334,9 @@ function toktxArgsForGlbImage(fileName, roles, hasAlpha, targetW, targetH) {
       '--encode',
       'etc1s',
       '--clevel',
-      '3',
+      '4',
       '--qlevel',
-      '255',
+      '190',
       '--genmipmap',
       '--upper_left_maps_to_s0t0',
       '--assign_oetf',
@@ -665,7 +671,11 @@ async function optimizeGlb(fileName, toktx, tempDir, { dryRun = false } = {}) {
     }
   }
 
-  const metaMap = prepareImagesWithPillow(rawImageInputs, glbTempDir);
+  const metaMap = prepareImagesWithPillow(
+    rawImageInputs,
+    glbTempDir,
+    MAX_TEXTURE_DIM_BY_MODEL.get(fileName) ?? 0,
+  );
   const encodeTasks = [];
   const convertedImages = new Map();
 

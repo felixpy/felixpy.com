@@ -367,3 +367,67 @@ test('DEFAULT_ZONE_PADDING is tightened and keeps east-workshop/south-rear culle
   culler.update(camera);
   expect(culler.isZoneVisible('east-workshop')).toBe(true);
 });
+
+test('batchStaticSubtree supports vertex-encoded solid PBR and dual-index LOD merging', () => {
+  const root = new T.Group();
+  root.name = 'Hardware';
+
+  const solidA = new T.MeshStandardMaterial({ color: '#cc6633', roughness: 0.25, metalness: 0.8 });
+  solidA.userData.studioRoomBaseCompile = true;
+  const solidB = new T.MeshStandardMaterial({ color: '#336699', roughness: 0.72, metalness: 0.1 });
+  solidB.userData.studioRoomBaseCompile = true;
+  const glowing = new T.MeshStandardMaterial({
+    color: '#ffffff',
+    emissive: '#ffaa44',
+    emissiveIntensity: 1.5,
+  });
+  glowing.userData.studioRoomBaseCompile = true;
+
+  const g1 = new T.BoxGeometry(0.1, 0.1, 0.1);
+  const g2 = new T.BoxGeometry(0.1, 0.1, 0.1);
+  const fullG2 = g2.index!;
+  const roomG2 = new T.BufferAttribute(new Uint16Array(fullG2.array.slice(0, 18)), 1);
+
+  const m1 = new T.Mesh(g1, solidA);
+  const m2 = new T.Mesh(g2, solidB);
+  const mGlow = new T.Mesh(new T.BoxGeometry(0.05, 0.05, 0.05), glowing);
+  root.add(m1, m2, mGlow);
+
+  let registered:
+    | { geometry: T.BufferGeometry; full: T.BufferAttribute | null; room: T.BufferAttribute }
+    | undefined;
+  const stats = batchStaticSubtree(root, {
+    mergeSolidMaterials: true,
+    lodDetail: {
+      isLoaded: () => true,
+      hasLodGeometry: (g) => g === g2,
+      getLodPair: (g) => (g === g2 ? { full: fullG2, room: roomG2 } : undefined),
+      registerLodPair: (geometry, full, room) => {
+        registered = { geometry, full, room };
+      },
+      unregisterLod: () => {},
+    },
+  });
+
+  expect(stats.mergedMeshes).toBe(2);
+  expect(stats.batchesCreated).toBe(1);
+  expect(stats.drawsSaved).toBe(1);
+  expect(mGlow.parent).toBe(root);
+
+  const batched = root.children.find((c) => c.userData.studioBatched) as T.Mesh;
+  expect(batched).toBeDefined();
+  const mat = batched.material as T.MeshStandardMaterial;
+  expect(mat.vertexColors).toBe(true);
+  expect(mat.userData.studioVertexPbr).toBe(true);
+  const rmAttr = batched.geometry.getAttribute('aStudioRM');
+  expect(rmAttr).toBeDefined();
+  expect(rmAttr.getX(0)).toBeCloseTo(0.25, 4);
+  expect(rmAttr.getY(0)).toBeCloseTo(0.8, 4);
+  const offset = g1.getAttribute('position').count;
+  expect(rmAttr.getX(offset)).toBeCloseTo(0.72, 4);
+  expect(rmAttr.getY(offset)).toBeCloseTo(0.1, 4);
+
+  expect(registered).toBeDefined();
+  expect(registered!.full!.count).toBe(g1.index!.count + fullG2.count);
+  expect(registered!.room.count).toBe(g1.index!.count + roomG2.count);
+});

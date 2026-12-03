@@ -308,7 +308,8 @@ export function* buildStudioSteps(
   const atlasFrame = wallAtlas(interior, p, mapPreview);
   async function loadAtlasDetail(loader: T.TextureLoader) {
     const src = '/media/graphics/world-atlas.webp';
-    const detail = bitmapTextures
+    const useBitmap = bitmapTextures || typeof createImageBitmap === 'function';
+    const detail = useBitmap
       ? await new Promise<T.Texture>((resolve, reject) => {
           loadBitmapTexture(loader, src, resolve, reject);
         })
@@ -326,21 +327,39 @@ export function* buildStudioSteps(
   let inspectingAtlas = false;
   let inspectedAtlas: T.Texture | undefined;
   let atlasRequest: Promise<T.Texture> | undefined;
-  function applyAtlasDetail(detail: T.Texture) {
-    atlasFrame.ink.map = detail;
+  let atlasUploaded = false;
+  function uploadAtlasDetail(detail: T.Texture, renderer?: T.WebGLRenderer) {
+    if (!renderer || atlasUploaded) return;
+    renderer.initTexture(detail);
+    atlasUploaded = true;
+  }
+  function applyAtlasDetail(detail: T.Texture, renderer?: T.WebGLRenderer) {
+    uploadAtlasDetail(detail, renderer);
+    if (atlasFrame.ink.map !== detail) {
+      atlasFrame.ink.map = detail;
+    }
     performance.mark('studio-map-detail-applied');
   }
-  function setAtlasInspection(active: boolean) {
-    inspectingAtlas = active;
-    if (!active) {
-      atlasFrame.ink.map = mapPreview;
-      return;
-    }
+  function ensureAtlasDetail(renderer?: T.WebGLRenderer, applyWhenReady = false) {
     if (inspectedAtlas) {
-      applyAtlasDetail(inspectedAtlas);
+      uploadAtlasDetail(inspectedAtlas, renderer);
+      if (inspectingAtlas || applyWhenReady) applyAtlasDetail(inspectedAtlas, renderer);
       return;
     }
-    if (atlasRequest) return;
+    if (atlasRequest) {
+      if (renderer || applyWhenReady) {
+        const current = atlasRequest;
+        void current.then(
+          (detail) => {
+            if (inspectedAtlas !== detail) return;
+            uploadAtlasDetail(detail, renderer);
+            if (inspectingAtlas || applyWhenReady) applyAtlasDetail(detail, renderer);
+          },
+          () => {},
+        );
+      }
+      return;
+    }
     performance.mark('studio-map-detail-start');
     const request = loadAtlasDetail(new T.TextureLoader(defaultStudioLoadingManager));
     atlasRequest = request;
@@ -352,17 +371,29 @@ export function* buildStudioSteps(
         }
         atlasRequest = undefined;
         inspectedAtlas = detail;
+        atlasUploaded = false;
         performance.mark('studio-map-detail-loaded');
-        if (inspectingAtlas) applyAtlasDetail(detail);
+        uploadAtlasDetail(detail, renderer);
+        if (inspectingAtlas || applyWhenReady) applyAtlasDetail(detail, renderer);
       },
       () => {
         if (atlasRequest === request) atlasRequest = undefined;
       },
     );
   }
+  function setAtlasInspection(active: boolean, renderer?: T.WebGLRenderer) {
+    inspectingAtlas = active;
+    if (!active) return;
+    ensureAtlasDetail(renderer, true);
+  }
+  function preloadAtlasDetail(renderer?: T.WebGLRenderer) {
+    ensureAtlasDetail(renderer, true);
+  }
   function disposeAtlasDetail() {
-    setAtlasInspection(false);
+    inspectingAtlas = false;
     atlasRequest = undefined;
+    atlasUploaded = false;
+    atlasFrame.ink.map = mapPreview;
     inspectedAtlas?.dispose();
     inspectedAtlas = undefined;
   }
@@ -1097,6 +1128,7 @@ export function* buildStudioSteps(
     },
     mountedDetails,
     setAtlasInspection: atlasDetailOnInspect ? setAtlasInspection : undefined,
+    preloadAtlasDetail: atlasDetailOnInspect ? preloadAtlasDetail : undefined,
     disposeAtlasDetail: atlasDetailOnInspect ? disposeAtlasDetail : undefined,
     prepareDrawerMedia,
     prepareBookBacks,

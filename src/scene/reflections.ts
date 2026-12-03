@@ -1,5 +1,4 @@
 import * as T from 'three';
-import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import type { Environment } from '../app/environment';
 import { defaultStudioLoadingManager } from './asset-loading';
 import { packedBuffer } from './packed-buffer';
@@ -95,7 +94,6 @@ export function studioReflections(
   providedGenerator?: T.PMREMGenerator,
 ) {
   let generator = providedGenerator;
-  const loader = new HDRLoader(defaultStudioLoadingManager);
   const probes: Record<Time, Probe> = { day: {}, night: {} };
   const canPrefilter = supportsRadiance(renderer);
   let active: Time = 'night';
@@ -109,7 +107,10 @@ export function studioReflections(
       source.dispose();
     }
   }
-  function loadHdrFallback(time: Time, probe: Probe): Promise<void> {
+  async function loadHdrFallback(time: Time, probe: Probe): Promise<void> {
+    const { HDRLoader } = await import('three/addons/loaders/HDRLoader.js');
+    if (disposed) return;
+    const loader = new HDRLoader(defaultStudioLoadingManager);
     return new Promise<void>((resolve) => {
       loader.load(
         '/media/lighting/desk-' + time + '.hdr',

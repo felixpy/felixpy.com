@@ -1,6 +1,6 @@
 import { ArrowUpRight } from 'lucide-react';
-import { aboutPage as copy, formatWorkYears } from '../content/about';
-import { getWorkYears, publicProfiles } from '../content/profile';
+import { aboutPage as copy, formatWorkYears } from '../content/about.ts';
+import { getWorkYears, publicProfiles } from '../content/profile.ts';
 
 export default function AboutPage() {
   return (

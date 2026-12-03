@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { Plugin } from 'vite';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -9,15 +9,16 @@ import {
   insertContentHash,
   isHostedAssetPath,
   isImmutableAssetPath,
-} from '../../src/app/asset-url';
-import { meshStreams, partLibraryPath, type PartLibrary } from '../../src/scene/blender-parts';
-import { workshopToolParts } from '../../src/scene/workshop-tool-parts';
+} from '../../src/app/asset-url.ts';
+import { meshStreams, partLibraryPath, type PartLibrary } from '../../src/scene/blender-parts.ts';
+import { workshopToolParts } from '../../src/scene/workshop-tool-parts.ts';
 import {
   zoneBundleIds,
   zoneBundleModels,
   zoneBundlePath,
   type ZoneBundleId,
-} from '../../src/scene/zone-bundles';
+} from '../../src/scene/zone-bundles.ts';
+import { prepareBrotliPayload } from '../deploy/brotli-asset.mjs';
 import { installedProduct } from './installed-product.mjs';
 import { assembleProducts, readProduct } from './static-product.mjs';
 
@@ -519,6 +520,17 @@ export function studioParts(assetBase = ''): {
       });
     },
     configurePreviewServer(server) {
+      const outDir = resolve(server.config.build.outDir);
+      const brotliCache = new Map<string, { body: Buffer; contentType: string } | null>();
+      const mimeByExt: Record<string, string> = {
+        '.js': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.svg': 'image/svg+xml',
+        '.wasm': 'application/wasm',
+        '.bpk': 'application/octet-stream',
+        '.gz': 'application/octet-stream',
+      };
       server.middlewares.use((request, response, next) => {
         const pathname = (request.url ?? '/').split('?')[0];
         if (isImmutableAssetPath(pathname)) {
@@ -530,6 +542,36 @@ export function studioParts(assetBase = ''): {
           pathname === '/media/credits.txt'
         ) {
           response.setHeader('Cache-Control', 'public, no-cache');
+        }
+        const accept = String(request.headers['accept-encoding'] ?? '');
+        if (
+          (request.method === 'GET' || request.method === 'HEAD') &&
+          accept.includes('br') &&
+          isImmutableAssetPath(pathname)
+        ) {
+          let cached = brotliCache.get(pathname);
+          if (cached === undefined) {
+            const fullPath = join(outDir, pathname.replace(/^\/+/, ''));
+            if (existsSync(fullPath) && statSync(fullPath).isFile()) {
+              const disk = readFileSync(fullPath);
+              const fallbackMime =
+                mimeByExt[extname(pathname).toLowerCase()] ?? 'application/octet-stream';
+              const br = prepareBrotliPayload(pathname, disk, fallbackMime, 9);
+              cached = br ? { body: br.body, contentType: br.contentType } : null;
+            } else {
+              cached = null;
+            }
+            brotliCache.set(pathname, cached);
+          }
+          if (cached) {
+            response.setHeader('Content-Type', cached.contentType);
+            response.setHeader('Content-Encoding', 'br');
+            response.setHeader('Vary', 'Accept-Encoding');
+            response.setHeader('Content-Length', String(cached.body.byteLength));
+            if (request.method === 'HEAD') response.end();
+            else response.end(cached.body);
+            return;
+          }
         }
         next();
       });

@@ -138,6 +138,7 @@ export function roomWarmup(
   let bgLinking = false;
   let totalUploadMaps = 0;
   const bgSignatures = new Set<string>();
+  const inflightCompileAll = new Set<Promise<unknown>>();
 
   function traverseWarmable(object: Object3D, callback: (node: Object3D) => void) {
     if (
@@ -880,7 +881,8 @@ export function roomWarmup(
       offset = queue.length = 0;
       const total = compileQueue.length;
       if (!total) {
-        onProgress?.(1);
+        if (inflightCompileAll.size) await Promise.all([...inflightCompileAll]);
+        if (!disposed) onProgress?.(1);
         return;
       }
       const canAsync =
@@ -914,21 +916,23 @@ export function roomWarmup(
           gl.setRenderTarget(previous);
         }
         if (linking) {
-          batches.push(
-            linking
-              .catch(() => {})
-              .finally(() => {
-                if (disposed) return;
-                completed = Math.min(total, completed + batch.length);
-                onProgress?.(completed / total);
-              }),
-          );
+          const tracked = linking
+            .catch(() => {})
+            .finally(() => {
+              inflightCompileAll.delete(tracked);
+              if (disposed) return;
+              completed = Math.min(total, completed + batch.length);
+              onProgress?.(completed / total);
+            });
+          inflightCompileAll.add(tracked);
+          batches.push(tracked);
         } else {
           completed = Math.min(total, completed + batch.length);
           onProgress?.(completed / total);
         }
       }
       if (batches.length) await Promise.all(batches);
+      if (inflightCompileAll.size) await Promise.all([...inflightCompileAll]);
       if (!disposed) onProgress?.(1);
     },
     prepareVisible,
@@ -997,6 +1001,7 @@ export function roomWarmup(
       disposed = true;
       bgLinking = false;
       bgSignatures.clear();
+      inflightCompileAll.clear();
       liveFront = undefined;
       frontQueue.length = queue.length = 0;
       maps.clear();

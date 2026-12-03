@@ -5,6 +5,7 @@ export const deskProbe = { x: 0.37, y: 0.96, z: 0.21 };
 
 const projection = `
 vec3 reflectedRoomDirection(vec3 origin, vec3 ray, float roughness) {
+  if (roughness >= 0.9 || origin.z >= 1.48) return ray;
   vec3 inverseRay = mix(vec3(-1.0), vec3(1.0), step(vec3(0.0), ray)) / max(abs(ray), vec3(0.0001));
   vec3 nearFace = vec3(${roomSize.west}, 0.0, ${roomSize.north});
   vec3 farFace = vec3(${roomSize.east}, ${roomSize.ceiling}, ${roomSize.south});

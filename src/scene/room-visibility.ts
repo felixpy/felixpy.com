@@ -174,8 +174,13 @@ export function buildRoomLightEvaluation(
 
   const spotDeskOcclusion = `
 					if ( studioPosition.y < ${desk.top} ) {
-						directLight.color *= deskVisibility( studioPosition,
+						float deskVis = deskVisibility( studioPosition,
 							cameraPosition + transpose( mat3( viewMatrix ) ) * spotLight.position );
+						if ( deskVis <= 0.0 ) {
+							directLight.visible = false;
+						} else {
+							directLight.color *= deskVis;
+						}
 					}`;
 
   const spotReplacement = `#if ( NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct )
@@ -210,10 +215,12 @@ export function buildRoomLightEvaluation(
 					#endif
 					#undef SPOT_LIGHT_MAP_INDEX
 					#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_SPOT_LIGHT_SHADOWS )
-					spotLightShadow = spotLightShadows[ i ];
-					directLight.color *= receiveShadow ? getShadow( spotShadowMap[ i ], spotLightShadow.shadowMapSize, spotLightShadow.shadowIntensity, spotLightShadow.shadowBias, spotLightShadow.shadowRadius, vSpotLightCoord[ i ] ) : 1.0;
+					if ( directLight.visible ) {
+						spotLightShadow = spotLightShadows[ i ];
+						directLight.color *= receiveShadow ? getShadow( spotShadowMap[ i ], spotLightShadow.shadowMapSize, spotLightShadow.shadowIntensity, spotLightShadow.shadowBias, spotLightShadow.shadowRadius, vSpotLightCoord[ i ] ) : 1.0;
+					}
 					#endif
-					RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+					if ( directLight.visible ) RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
 				}
 			}
 		}
@@ -226,9 +233,11 @@ export function buildRoomLightEvaluation(
 				getSpotLightInfo( spotLight, geometryPosition, directLight );
 				if ( directLight.visible ) {${dotNLCheck('spotLit')}
 					if ( spotLit ) {${spotDeskOcclusion}
-						spotLightShadow = spotLightShadows[ i ];
-						directLight.color *= receiveShadow ? getShadow( spotShadowMap[ i ], spotLightShadow.shadowMapSize, spotLightShadow.shadowIntensity, spotLightShadow.shadowBias, spotLightShadow.shadowRadius, vSpotLightCoord[ i ] ) : 1.0;
-						RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+						if ( directLight.visible ) {
+							spotLightShadow = spotLightShadows[ i ];
+							directLight.color *= receiveShadow ? getShadow( spotShadowMap[ i ], spotLightShadow.shadowMapSize, spotLightShadow.shadowIntensity, spotLightShadow.shadowBias, spotLightShadow.shadowRadius, vSpotLightCoord[ i ] ) : 1.0;
+							RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+						}
 					}
 				}
 			}
@@ -239,7 +248,9 @@ export function buildRoomLightEvaluation(
 					getSpotLightInfo( spotLight, geometryPosition, directLight );
 					if ( directLight.visible ) {${dotNLCheck('spotLit')}
 						if ( spotLit ) {${spotDeskOcclusion}
-							RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+							if ( directLight.visible ) {
+								RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+							}
 						}
 					}
 				}
@@ -286,16 +297,58 @@ export function buildRoomLightEvaluation(
           directLight.visible = false;
         } else {
         #if !defined(USE_SHADOWMAP) || NUM_DIR_LIGHT_SHADOWS == 0
-          directLight.color *= transmittedSun(studioPosition,
+          float sunPass = transmittedSun(studioPosition,
             -inverseTransformDirection(directLight.direction, viewMatrix), windowSlats);
         #else
-          directLight.color *= sunThroughWindowOpening(studioPosition,
+          float sunPass = sunThroughWindowOpening(studioPosition,
             -inverseTransformDirection(directLight.direction, viewMatrix));
         #endif
+          if (sunPass <= 0.0) {
+            directLight.visible = false;
+          } else {
+            directLight.color *= sunPass;
+          }
         }
       }`,
   );
   return includeCabinet ? source + '\n' + cabinetDirectGLSL : source;
+}
+
+const fastVogelPcfReplacement = `
+				float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;
+				float cPhi = cos( phi );
+				float sPhi = sin( phi );
+				mat2 rot = mat2( cPhi, sPhi, -sPhi, cPhi );
+				shadow = (
+					texture( shadowMap, vec3( shadowCoord.xy + ( rot * vec2( 0.31622777, 0.0 ) ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + ( rot * vec2( -0.40387357, 0.36998127 ) ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + ( rot * vec2( 0.06181932, -0.70439930 ) ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + ( rot * vec2( 0.50905647, 0.66397403 ) ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + ( rot * vec2( -0.93418124, -0.16524351 ) ) * radius, shadowCoord.z ) )
+				) * 0.2;`;
+
+const originalVogelPcfBlock = `float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;
+				shadow = (
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 0, 5, phi ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 1, 5, phi ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 2, 5, phi ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 3, 5, phi ) * radius, shadowCoord.z ) ) +
+					texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( 4, 5, phi ) * radius, shadowCoord.z ) )
+				) * 0.2;`;
+
+const fastShadowParsFragment = T.ShaderChunk.shadowmap_pars_fragment.includes(originalVogelPcfBlock)
+  ? T.ShaderChunk.shadowmap_pars_fragment.replace(originalVogelPcfBlock, fastVogelPcfReplacement)
+  : T.ShaderChunk.shadowmap_pars_fragment;
+
+function neutralWhiteTexture(colorSpace: T.ColorSpace) {
+  const tex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, T.RGBAFormat);
+  tex.colorSpace = colorSpace;
+  tex.minFilter = T.NearestFilter;
+  tex.magFilter = T.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.userData.studioNeutralWhite = true;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export function roomVisibility(
@@ -307,6 +360,8 @@ export function roomVisibility(
   const controller = new AbortController();
   const bounce = roomIrradiance(controller.signal);
   bounce.update(initial, 0);
+  const neutralWhiteSrgb = neutralWhiteTexture(T.SRGBColorSpace);
+  const neutralWhiteLinear = neutralWhiteTexture(T.NoColorSpace);
   function texture(data: Uint8Array<ArrayBuffer>, width: number, height: number, depth: number) {
     const field = new T.Data3DTexture(data, width, height, depth);
     field.format = T.RGBAFormat;
@@ -322,6 +377,7 @@ export function roomVisibility(
   const options =
     typeof location === 'undefined' ? undefined : new URLSearchParams(location.search);
   const sharedReflections = options?.get('studio-reflections') !== 'split';
+  const consolidateMaterials = options?.get('studio-uber-materials') !== 'off';
   const lighting = options?.get('studio-lighting');
   const leanKernel = options?.get('studio-light-kernel') === 'lean';
   const matteLighting = lighting === 'matte';
@@ -405,11 +461,45 @@ export function roomVisibility(
           configurable: true,
         });
       }
-      const localReflections = standard.metalness > 0.1 || standard.roughness < 0.46;
-      const reflectionProjection = { value: localReflections };
+      const stillPhysical = physical !== undefined && !simplifyPhysical;
+      const vertexPbr = standard.userData.studioVertexPbr === true;
       const cabinet = standard.userData.studioCabinetSpots as CabinetSpotBinding | undefined;
+      standard.userData.studioRoomBaseCompile =
+        defaultCompile && !cabinet && !stillPhysical && !matte;
+      const canConsolidate =
+        consolidateMaterials &&
+        !stillPhysical &&
+        standard.alphaMap === null &&
+        standard.bumpMap === null &&
+        standard.displacementMap === null &&
+        standard.userData.studioNoConsolidate !== true &&
+        (standard.map === null || standard.map.channel === 0) &&
+        (standard.roughnessMap === null || standard.roughnessMap.channel === 0) &&
+        (standard.metalnessMap === null || standard.metalnessMap.channel === 0) &&
+        (standard.normalMap === null || standard.normalMap.channel === 0);
+      const originalMaps = canConsolidate
+        ? {
+            map: standard.map,
+            roughnessMap: standard.roughnessMap,
+            metalnessMap: standard.metalnessMap,
+          }
+        : undefined;
+      if (canConsolidate) {
+        if (standard.map === null) standard.map = neutralWhiteSrgb;
+        if (standard.roughnessMap === null) standard.roughnessMap = neutralWhiteLinear;
+        if (standard.metalnessMap === null) standard.metalnessMap = neutralWhiteLinear;
+      }
+      const localReflections = vertexPbr || standard.metalness > 0.1 || standard.roughness < 0.46;
+      const reflectionProjection = { value: localReflections };
       restore.push(() => {
         standard.dispose();
+        if (originalMaps) {
+          if (standard.map === neutralWhiteSrgb) standard.map = originalMaps.map;
+          if (standard.roughnessMap === neutralWhiteLinear)
+            standard.roughnessMap = originalMaps.roughnessMap;
+          if (standard.metalnessMap === neutralWhiteLinear)
+            standard.metalnessMap = originalMaps.metalnessMap;
+        }
         if (originalPhysical && physical) {
           physical.type = originalPhysical.type;
           delete (physical as { isMeshPhysicalMaterial?: boolean }).isMeshPhysicalMaterial;
@@ -432,7 +522,8 @@ export function roomVisibility(
         (sharedReflections ? 'shared' : Number(localReflections)) +
         (cullDirectLights ? (matte ? '-matte' : '-culled') : '') +
         (leanDirectLights ? '-lean' : '') +
-        (cabinet ? '-cabinet' : '');
+        (cabinet ? '-cabinet' : '') +
+        (vertexPbr ? '-vpbr' : '');
       standard.onBeforeCompile = (shader, renderer) => {
         compile.call(standard, shader, renderer);
         if (sharedReflections) shader.uniforms.studioProjectReflections = reflectionProjection;
@@ -469,14 +560,22 @@ export function roomVisibility(
           shader.uniforms.caseReceiverMode = { value: cabinet.receiverMode };
         }
         shader.vertexShader =
+          (vertexPbr ? 'attribute vec2 aStudioRM;\nvarying vec2 vStudioRM;\n' : '') +
           'varying vec3 studioPosition;\n' +
-          shader.vertexShader.replace(
-            '#include <project_vertex>',
-            `
+          shader.vertexShader
+            .replace(
+              '#include <begin_vertex>',
+              vertexPbr
+                ? '#include <begin_vertex>\n          vStudioRM = aStudioRM;'
+                : '#include <begin_vertex>',
+            )
+            .replace(
+              '#include <project_vertex>',
+              `
           #include <project_vertex>
           studioPosition = cameraPosition + transpose(mat3(viewMatrix)) * mvPosition.xyz;
         `,
-          );
+            );
         const evaluation = cabinet
           ? leanDirectLights
             ? cabinetLeanEvaluation
@@ -494,7 +593,20 @@ export function roomVisibility(
         if (cullDirectLights && !leanDirectLights) {
           fragment = leanRoomPunctualLighting(fragment);
         }
+        fragment = fragment.replace('#include <shadowmap_pars_fragment>', fastShadowParsFragment);
+        if (vertexPbr) {
+          fragment = fragment
+            .replace(
+              '#include <roughnessmap_fragment>',
+              '#include <roughnessmap_fragment>\n          roughnessFactor *= vStudioRM.x;',
+            )
+            .replace(
+              '#include <metalnessmap_fragment>',
+              '#include <metalnessmap_fragment>\n          metalnessFactor *= vStudioRM.y;',
+            );
+        }
         shader.fragmentShader =
+          (vertexPbr ? 'varying vec2 vStudioRM;\n' : '') +
           `varying vec3 studioPosition;
 uniform highp sampler3D roomVisibility;
 uniform highp sampler3D roomBounce;
@@ -567,6 +679,8 @@ ${cabinet ? cabinetUniformsGLSL : ''}` +
       bounce.dispose();
       uniform.value.dispose();
       restore.forEach((reset) => reset());
+      neutralWhiteSrgb.dispose();
+      neutralWhiteLinear.dispose();
     },
   };
 }
