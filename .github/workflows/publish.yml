@@ -20,7 +20,9 @@ jobs:
     env:
       VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-      VITE_ASSET_BASE_URL: https://assets.felixpy.com/felix-studio/
+      # Serve media directly from Vercel same-origin for fast Asia/China access.
+      # To switch back to Cloudflare R2 (or another CDN), set this to e.g. 'https://assets.felixpy.com/felix-studio/'.
+      VITE_ASSET_BASE_URL: ''
       SITE_ORIGIN: https://felixpy.com
     steps:
       - uses: actions/checkout@v6
@@ -43,6 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Publish assets and remove them from Vercel output
+        if: env.VITE_ASSET_BASE_URL != ''
         run: node scripts/deploy/r2-assets.mjs .vercel/output/static
         env:
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
@@ -60,11 +63,13 @@ jobs:
           id="$(jq -er '.id | select(test("^dpl_[a-zA-Z0-9]+$"))' <<< "$deployment")"
           url="$(jq -er '.url | select(test("^https://[a-z0-9-]+\\.vercel\\.app$"))' <<< "$deployment")"
           printf 'Staged deployment: %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
-          for origin in "$url" "https://felixpy.vercel.app"; do
-            headers="$(curl --fail --silent --show-error --head --header "Origin: $origin" "${VITE_ASSET_BASE_URL}media/credits.txt" | tr -d '\r')"
-            grep -Fix "access-control-allow-origin: *" <<< "$headers" ||
-              grep -Fix "access-control-allow-origin: $origin" <<< "$headers"
-          done
+          if [[ -n "$VITE_ASSET_BASE_URL" ]]; then
+            for origin in "$url" "https://felixpy.vercel.app"; do
+              headers="$(curl --fail --silent --show-error --head --header "Origin: $origin" "${VITE_ASSET_BASE_URL}media/credits.txt" | tr -d '\r')"
+              grep -Fix "access-control-allow-origin: *" <<< "$headers" ||
+                grep -Fix "access-control-allow-origin: $origin" <<< "$headers"
+            done
+          fi
           printf 'id=%s\n' "$id" >> "$GITHUB_OUTPUT"
       - name: Promote the verified deployment
         env:
@@ -96,6 +101,10 @@ jobs:
             test "$assigned" = "$DEPLOYMENT_ID"
             for route in / /about; do
               html="$(curl --fail --silent --show-error --max-time 20 "https://$domain$route?release=$GITHUB_SHA")"
-              grep -F "$VITE_ASSET_BASE_URL" <<< "$html" >/dev/null
+              if [[ -n "$VITE_ASSET_BASE_URL" ]]; then
+                grep -F "$VITE_ASSET_BASE_URL" <<< "$html" >/dev/null
+              else
+                grep -F "/media/" <<< "$html" >/dev/null
+              fi
             done
           done

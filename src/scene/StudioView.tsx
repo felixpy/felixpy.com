@@ -1862,23 +1862,33 @@ function StudioRoom({
   const [failure, setFailure] = useState<{ error: unknown }>();
   const readiness = useRef<Promise<void> | null>(null);
   const startedSync = useRef(assembly !== null);
+  const reportProgress = useRef(props.onProgress);
+  reportProgress.current = props.onProgress;
 
   useEffect(() => {
     if (startedSync.current) return;
     initStudioKtx2(gl);
     if (!startup.fullPrewarm) firstFrame.warm(gl);
+    let cancelled = false;
     if (startup.fullPrewarm) {
+      reportProgress.current(0.06, 'Loading room geometry & textures...');
       // Begin downloading & decoding all 4 spatial zone archives and workshop tools
       // in parallel while room-parts.bpk finishes inflating.
       preloadZoneArchives(defaultStudioLoadingManager);
-      void loadParts('workshop').catch(() => {});
+      void loadParts('workshop')
+        .then(() => {
+          if (!cancelled) reportProgress.current(0.1, 'Loading room geometry & textures...');
+        })
+        .catch(() => {});
     }
-    let cancelled = false;
     let frame = 0;
     let complete = false;
 
     const buildNow = () => {
       if (cancelled) return;
+      if (startup.fullPrewarm) {
+        reportProgress.current(0.14, 'Loading room geometry & textures...');
+      }
       const { assets, manager, frontReady } = assemblyLoading();
       if (!startup.sliced) {
         try {
