@@ -32,8 +32,10 @@ import { loadParts } from '../scene/blender-library';
 import '../spectral/spectral.css';
 
 async function loadStudio() {
-  const [view] = await Promise.all([import('../scene/StudioView'), loadParts('studio')]);
-  return view;
+  // Kick off room-parts.bpk in parallel, but resolve as soon as StudioView loads so
+  // the WebGL2 canvas, KTX2 transcoder, zone downloads, and shader warmup start immediately.
+  void loadParts('studio').catch(() => {});
+  return import('../scene/StudioView');
 }
 type StudioModule = Awaited<ReturnType<typeof loadStudio>>;
 
@@ -122,7 +124,7 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
     !deterministicReview && webGL,
     setEnvironment,
   );
-  const music = useStudioMusic(!mobile);
+  const music = useStudioMusic(!mobile && (!webGL || ready));
   const t = (en: string, zh: string) => local(environment.locale, en, zh);
   const [mode, setMode] = useState<Mode>('room');
   useRainAudio(

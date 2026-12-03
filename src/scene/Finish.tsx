@@ -42,6 +42,7 @@ export function Finish({
   interacting,
   cssGrade = false,
   fullPrewarm = false,
+  earlyPrewarmReady,
   assetsReady,
   forceAllZones,
   onPrewarmProgress,
@@ -65,6 +66,7 @@ export function Finish({
   interacting: RefObject<boolean>;
   cssGrade?: boolean;
   fullPrewarm?: boolean;
+  earlyPrewarmReady?: RefObject<boolean>;
   assetsReady?: RefObject<boolean>;
   forceAllZones?: RefObject<boolean>;
   onPrewarmProgress?: (ratio: number, status: string) => void;
@@ -134,6 +136,8 @@ export function Finish({
   const prewarmStage = useRef<'waiting' | 'compiling' | 'uploading' | 'sweeping' | 'done'>(
     'waiting',
   );
+  const earlyWarmStarted = useRef(false);
+  const earlyLastScan = useRef(0);
   const uploadsDone = useRef(false);
   const sweepStep = useRef(0);
   const savedViewport = useRef(new Vector4());
@@ -255,21 +259,42 @@ export function Finish({
     const active = pipeline.current;
     if (fullPrewarm && firstPicture.current !== 'drawn') {
       if (prewarmStage.current === 'waiting') {
-        if (!assetsReady?.current) return;
+        if (!assetsReady?.current) {
+          if (earlyPrewarmReady?.current) {
+            if (!preparation.current) {
+              const early = roomWarmup(
+                gl,
+                scene,
+                camera,
+                undefined,
+                undefined,
+                undefined,
+                keepPreviewPrograms,
+              );
+              preparation.current = early;
+              earlyWarmStarted.current = true;
+              earlyLastScan.current = performance.now();
+              performance.mark('studio-room-shader-warm-start');
+              void early.compileAll(active?.beauty ?? null);
+            } else {
+              const nowMs = performance.now();
+              if (nowMs - earlyLastScan.current >= 150) {
+                earlyLastScan.current = nowMs;
+                preparation.current.scan();
+              }
+              preparation.current.uploadAll(20);
+            }
+          }
+          return;
+        }
         prewarmStage.current = 'compiling';
         uploadsDone.current = false;
-        const pending = roomWarmup(
-          gl,
-          scene,
-          camera,
-          undefined,
-          undefined,
-          undefined,
-          keepPreviewPrograms,
-        );
+        const pending =
+          preparation.current ??
+          roomWarmup(gl, scene, camera, undefined, undefined, undefined, keepPreviewPrograms);
         preparation.current = pending;
         scannedRevision.current = detailRevision.current;
-        performance.mark('studio-room-shader-warm-start');
+        if (!earlyWarmStarted.current) performance.mark('studio-room-shader-warm-start');
         onPrewarmProgress?.(0.5, 'Compiling shaders...');
         const onCompileDone = () => {
           if (preparation.current !== pending) return;
@@ -295,13 +320,13 @@ export function Finish({
       }
       if (prewarmStage.current === 'compiling') {
         if (!uploadsDone.current && preparation.current) {
-          const result = preparation.current.uploadAll(12);
+          const result = preparation.current.uploadAll(35);
           uploadsDone.current = result.done;
         }
         return;
       }
       if (prewarmStage.current === 'uploading') {
-        const result = preparation.current?.uploadAll(12) ?? { done: true, remaining: 0, total: 1 };
+        const result = preparation.current?.uploadAll(35) ?? { done: true, remaining: 0, total: 1 };
         const uploaded = 1 - result.remaining / result.total;
         onPrewarmProgress?.(0.76 + uploaded * 0.14, 'Uploading assets to GPU...');
         if (result.done) {

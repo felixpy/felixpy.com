@@ -1,10 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Connect, HtmlTagDescriptor, Plugin } from 'vite';
-import AboutPage from '../../src/about/AboutPage';
-import { assetUrl } from '../../src/app/asset-url';
-import { aboutPage as page, shareImage, siteOrigin } from '../../src/content/about';
-import { profile, publicProfiles } from '../../src/content/profile';
+import AboutPage from '../../src/about/AboutPage.tsx';
+import { assetUrl } from '../../src/app/asset-url.ts';
+import { aboutPage as page, shareImage, siteOrigin } from '../../src/content/about.ts';
+import { profile, publicProfiles } from '../../src/content/profile.ts';
 
 function serveCleanAboutUrls(req: Connect.IncomingMessage, _: unknown, next: Connect.NextFunction) {
   const [pathname, query] = (req.url ?? '').split('?');

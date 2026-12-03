@@ -1,5 +1,4 @@
 import * as T from 'three';
-import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { defaultStudioLoadingManager } from './asset-loading';
 import { packedBuffer } from './packed-buffer';
 import { decodePmrem } from './pmrem-decode';
@@ -10,7 +9,6 @@ export function fixtureReflections(location: 'aj' | 'camp') {
   const pending = new Map<Time, Promise<void>>();
   const retryAfter = new Map<Time, number>();
   const finishes = new Set<T.MeshStandardMaterial>();
-  const loader = new HDRLoader(defaultStudioLoadingManager);
   let active: Time = 'day';
   let detailed = true;
   let released = false;
@@ -32,7 +30,10 @@ export function fixtureReflections(location: 'aj' | 'camp') {
     }
   }
 
-  function loadHdrFallback(time: Time): Promise<void> {
+  async function loadHdrFallback(time: Time): Promise<void> {
+    const { HDRLoader } = await import('three/addons/loaders/HDRLoader.js');
+    if (released) return;
+    const loader = new HDRLoader(defaultStudioLoadingManager);
     return new Promise<void>((resolve) => {
       loader.load(
         '/media/lighting/' + location + '-' + time + '.hdr',

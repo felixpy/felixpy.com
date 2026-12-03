@@ -1,21 +1,28 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, type HtmlTagDescriptor, type Plugin } from 'vite';
-import { renderAboutPages } from './scripts/build/about-pages';
-import { studioParts } from './scripts/build/studio-parts';
-import { assetUrl } from './src/app/asset-url';
-import { isMobileDevice } from './src/app/mobile-device';
-import { shareImage, siteOrigin } from './src/content/about';
-import { partLibraryPath } from './src/scene/blender-parts';
-import { zoneBundlePath } from './src/scene/zone-bundles';
+import { renderAboutPages } from './scripts/build/about-pages.ts';
+import { studioParts } from './scripts/build/studio-parts.ts';
+import { assetUrl } from './src/app/asset-url.ts';
+import { isMobileDevice } from './src/app/mobile-device.ts';
+import { shareImage, siteOrigin } from './src/content/about.ts';
+import { partLibraryPath } from './src/scene/blender-parts.ts';
+import { zoneBundlePath } from './src/scene/zone-bundles.ts';
 
 const studioFetchPreloads = [
   partLibraryPath('studio'),
   zoneBundlePath('desk') + '.gz',
+  zoneBundlePath('north') + '.gz',
+  zoneBundlePath('east-workshop') + '.gz',
   zoneBundlePath('south-rear') + '.gz',
+  '/media/basis/basis_transcoder.js',
   '/media/basis/basis_transcoder.wasm',
   '/media/lighting/desk-night.pmrem.gz',
+  '/media/lighting/desk-day.pmrem.gz',
+  '/media/lighting/room-irradiance.gz',
+  '/media/lighting/room-visibility.gz',
   '/media/models/room-lod.gz',
+  '/media/models/surface-normals.gz',
 ] as const;
 
 function preloadStudioView(assetBase: string, getManifest: () => Record<string, string>): Plugin {
@@ -35,20 +42,48 @@ function preloadStudioView(assetBase: string, getManifest: () => Record<string, 
             href: assetUrl(path, assetBase, manifest),
           },
         }));
-        const chunk = Object.values(context.bundle ?? {}).find(
-          (entry) =>
-            entry.type === 'chunk' && entry.facadeModuleId?.endsWith('/scene/StudioView.tsx'),
-        );
-        if (chunk)
-          tags.push({
-            tag: 'link',
-            attrs: {
-              rel: 'modulepreload',
-              crossorigin: '',
-              href: '/' + chunk.fileName,
+        for (const entry of Object.values(context.bundle ?? {})) {
+          if (
+            entry.type === 'chunk' &&
+            (entry.facadeModuleId?.endsWith('/scene/StudioView.tsx') ||
+              entry.name === 'three.core' ||
+              entry.fileName.includes('three.core'))
+          ) {
+            tags.push({
+              tag: 'link',
+              attrs: {
+                rel: 'modulepreload',
+                crossorigin: '',
+                href: '/' + entry.fileName,
+              },
+            });
+          }
+        }
+        const preconnectTags: HtmlTagDescriptor[] = [];
+        const assetOrigin = assetBase ? new URL(assetBase).origin : '';
+        if (assetOrigin) {
+          preconnectTags.push(
+            {
+              tag: 'link',
+              attrs: {
+                rel: 'preconnect',
+                href: assetOrigin,
+                crossorigin: '',
+              },
+              injectTo: 'head-prepend',
             },
-          });
+            {
+              tag: 'link',
+              attrs: {
+                rel: 'dns-prefetch',
+                href: assetOrigin,
+              },
+              injectTo: 'head-prepend',
+            },
+          );
+        }
         return [
+          ...preconnectTags,
           {
             tag: 'template',
             attrs: { id: 'studio-preloads' },

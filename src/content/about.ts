@@ -1,4 +1,4 @@
-import { biography } from './profile';
+import { biography } from './profile.ts';
 
 export const siteOrigin = 'https://felixpy.com';
 export const shareImage = '/media/graphics/felix-studio-preview.jpg';

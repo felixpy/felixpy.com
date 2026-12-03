@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { brotliDecompressSync, gzipSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
 import { build } from 'vite';
 import {
@@ -9,6 +10,7 @@ import {
   isImmutableAssetPath,
   resolveMediaPath,
 } from '../src/app/asset-url';
+import { prepareBrotliPayload } from '../scripts/deploy/brotli-asset.mjs';
 import { cacheControlForAsset, collectAssets } from '../scripts/deploy/r2-assets.mjs';
 
 test('content-hash URL resolution supports local, R2 immutable origin, old versions, and rollback', () => {
@@ -89,6 +91,31 @@ test('production build emits deterministic hashed media manifest and R2 immutabl
     const r2Source = readFileSync('scripts/deploy/r2-assets.mjs', 'utf8');
     expect(r2Source).not.toContain('delete-object');
     expect(r2Source).not.toContain('delete-objects');
+
+    // Verify Brotli-11 pre-compression shrinks gzipped binaries losslessly and skips already-compressed audio/ktx2
+    const sampleRaw = Buffer.from('BPK2' + 'vertex-stream-payload-0123456789'.repeat(256));
+    const sampleGz = gzipSync(sampleRaw, { level: 9 });
+    const br = prepareBrotliPayload(
+      'media/models/room-parts.aaaaaaaaaa.bpk',
+      sampleGz,
+      'application/octet-stream',
+      9,
+    );
+    expect(br).not.toBeNull();
+    expect(br!.contentEncoding).toBe('br');
+    expect(br!.contentType).toBe('application/octet-stream');
+    expect(br!.body.byteLength).toBeLessThan(sampleGz.byteLength);
+    expect(brotliDecompressSync(br!.body).equals(sampleRaw)).toBe(true);
+    expect(
+      prepareBrotliPayload(
+        'media/audio/music/the-murky-deep.aaaaaaaaaa.mp3',
+        sampleRaw,
+        'audio/mpeg',
+      ),
+    ).toBeNull();
+    expect(
+      prepareBrotliPayload('media/materials/ash-color.aaaaaaaaaa.ktx2', sampleRaw, 'image/ktx2'),
+    ).toBeNull();
   } finally {
     await rm(output, { recursive: true });
   }

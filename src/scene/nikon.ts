@@ -203,6 +203,9 @@ export function nikonZ8(
 ) {
   const camera = group(parent, 'Nikon Z8 with NIKKOR Z 24–70mm f/2.8 S II', [0.53, 0.802, -0.027]);
   camera.rotation.y = 0.65;
+  // Inner optical elements toggled on inspect are marked `inspectionDetail = true` and skipped
+  // automatically, so the static exterior body and controls can be safely batched.
+  camera.userData.studioBatchStaticShell = true;
   const { casting: alloy, closedGrip } = nikonBody(camera, p);
   const ports = group(camera, 'Terminal cover gaskets', [0.0705, 0, -0.007]);
   for (const [y, height] of [

@@ -4,7 +4,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { getOrCreateGltfKtx2Loader } from './ktx2-loader';
 import { packedBuffer } from './packed-buffer';
-import { zoneBundlePath, zoneForModel, type ZoneBundleId } from './zone-bundles';
+import { zoneBundleIds, zoneBundlePath, zoneForModel, type ZoneBundleId } from './zone-bundles';
 
 function createGltfLoader(manager: T.LoadingManager): GLTFLoader {
   const loader = new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
@@ -28,6 +28,15 @@ const zoneArchives = new Map<ZoneBundleId, Promise<ZoneArchive>>();
 
 export function resetZoneBundleCache() {
   zoneArchives.clear();
+}
+
+export function preloadZoneArchives(
+  manager: T.LoadingManager = defaultStudioLoadingManager,
+  zones: readonly ZoneBundleId[] = zoneBundleIds,
+) {
+  for (const zone of zones) {
+    void loadZoneArchive(zone, manager).catch(() => {});
+  }
 }
 
 function loadZoneArchive(zone: ZoneBundleId, manager: T.LoadingManager): Promise<ZoneArchive> {

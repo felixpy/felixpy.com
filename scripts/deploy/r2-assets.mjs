@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile, readdir, unlink } from 'node:fs/promises';
-import { extname, join, relative, resolve, sep } from 'node:path';
+import { mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { isHostedAssetPath, isImmutableAssetPath } from '../../src/app/asset-url.ts';
+import { prepareBrotliPayload } from './brotli-asset.mjs';
 
 const bucket = 'assets';
 const contentTypes = {
@@ -72,9 +74,17 @@ export async function collectAssets(root) {
   return assets;
 }
 
-async function uploadAsset(asset, base, endpoint) {
-  const bytes = await readFile(asset.path);
-  const sha256 = hash(bytes);
+async function uploadAsset(asset, base, endpoint, tempDir) {
+  const diskBytes = await readFile(asset.path);
+  const brotli = isImmutableAssetPath(asset.key)
+    ? prepareBrotliPayload(asset.key, diskBytes, asset.contentType, 11)
+    : null;
+  const uploadBytes = brotli ? brotli.body : diskBytes;
+  const expectedDecodedBytes = brotli ? brotli.raw : diskBytes;
+  const contentType = brotli ? brotli.contentType : asset.contentType;
+  const contentEncoding = brotli ? brotli.contentEncoding : undefined;
+  const sha256 = hash(expectedDecodedBytes);
+  const wireSha256 = hash(uploadBytes);
   const aws = [
     's3api',
     '--endpoint-url',
@@ -96,33 +106,55 @@ async function uploadAsset(asset, base, endpoint) {
   );
   const unchanged =
     current?.Metadata?.sha256 === sha256 &&
-    current.ContentType === asset.contentType &&
+    (!contentEncoding || current.Metadata?.wiresha256 === wireSha256) &&
+    current.ContentType === contentType &&
     current.CacheControl === asset.cacheControl &&
-    current.ContentLength === bytes.byteLength &&
-    !current.ContentEncoding;
+    current.ContentLength === uploadBytes.byteLength &&
+    (current.ContentEncoding ?? undefined) === contentEncoding;
 
   if (!unchanged) {
-    await exec('aws', [
-      ...aws,
-      'put-object',
-      ...object,
-      '--body',
-      asset.path,
-      '--content-type',
-      asset.contentType,
-      '--cache-control',
-      asset.cacheControl,
-      '--metadata',
-      `sha256=${sha256}`,
-    ]);
+    let bodyPath = asset.path;
+    if (brotli) {
+      bodyPath = join(tempDir, `${wireSha256.slice(0, 12)}-${basename(asset.path)}.br`);
+      await writeFile(bodyPath, uploadBytes);
+    }
+    try {
+      const putArgs = [
+        ...aws,
+        'put-object',
+        ...object,
+        '--body',
+        bodyPath,
+        '--content-type',
+        contentType,
+        '--cache-control',
+        asset.cacheControl,
+        '--metadata',
+        contentEncoding ? `sha256=${sha256},wiresha256=${wireSha256}` : `sha256=${sha256}`,
+      ];
+      if (contentEncoding) putArgs.push('--content-encoding', contentEncoding);
+      await exec('aws', putArgs);
+    } finally {
+      if (brotli) await unlink(bodyPath).catch(() => {});
+    }
   }
 
-  return { ...asset, sha256, size: bytes.byteLength, changed: !unchanged };
+  return {
+    ...asset,
+    contentType,
+    contentEncoding,
+    sha256,
+    size: uploadBytes.byteLength,
+    changed: !unchanged,
+  };
 }
 
 async function requestAsset(asset, base, origin, range) {
   const key = asset.key.split('/').map(encodeURIComponent).join('/');
-  const headers = { origin, 'accept-encoding': 'identity' };
+  const headers = {
+    origin,
+    'accept-encoding': asset.contentEncoding ? asset.contentEncoding : 'identity',
+  };
   if (range) headers.range = range;
   const response = await fetch(new URL(key, base), {
     headers,
@@ -131,14 +163,16 @@ async function requestAsset(asset, base, origin, range) {
   });
   const cors = response.headers.get('access-control-allow-origin');
   const mime = response.headers.get('content-type')?.split(';')[0];
+  const encoding = response.headers.get('content-encoding')?.toLowerCase() ?? undefined;
   if (
     response.status !== (range ? 206 : 200) ||
     (cors !== '*' && cors !== origin) ||
-    mime !== asset.contentType.split(';')[0]
+    mime !== asset.contentType.split(';')[0] ||
+    (asset.contentEncoding && encoding !== asset.contentEncoding)
   ) {
     await response.body?.cancel();
     throw new Error(
-      `Unexpected CDN response for ${asset.key}: ${response.status}, MIME ${mime}, CORS ${cors}`,
+      `Unexpected CDN response for ${asset.key}: ${response.status}, MIME ${mime}, encoding ${encoding ?? 'none'}, CORS ${cors}`,
     );
   }
   return response;
@@ -202,9 +236,16 @@ async function main() {
   }
 
   const endpoint = `https://${account}.r2.cloudflarestorage.com`;
-  const uploaded = await inBatches(assets, (asset) => uploadAsset(asset, base, endpoint));
+  const tempDir = await mkdtemp(join(tmpdir(), 'felix-r2-br-'));
+  let uploaded;
+  try {
+    uploaded = await inBatches(assets, (asset) => uploadAsset(asset, base, endpoint, tempDir));
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+  const brCount = uploaded.filter((asset) => asset.contentEncoding === 'br').length;
   console.log(
-    `R2 upload complete. Updated ${uploaded.filter(({ changed }) => changed).length} of ${assets.length} assets.`,
+    `R2 upload complete. Updated ${uploaded.filter(({ changed }) => changed).length} of ${assets.length} assets (${brCount} Brotli-encoded).`,
   );
   await inBatches(uploaded, (asset) => verifyAsset(asset, base, origin));
   await verifyAudioRange(uploaded[audioIndex], base, origin);

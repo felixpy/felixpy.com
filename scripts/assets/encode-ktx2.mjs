@@ -89,18 +89,18 @@ function toktxArgsFor(relPath, role) {
       '--encode',
       'uastc',
       '--uastc_quality',
-      '3',
+      '2',
       '--uastc_rdo_l',
-      '0.5',
+      '2.2',
       '--zcmp',
-      '19',
+      '20',
       '--genmipmap',
       originFlag,
       '--assign_oetf',
       'srgb',
     ];
   }
-  if (role === 'normal' || role === 'linear') {
+  if (role === 'normal') {
     return [
       '--t2',
       '--encode',
@@ -108,9 +108,26 @@ function toktxArgsFor(relPath, role) {
       '--uastc_quality',
       '2',
       '--uastc_rdo_l',
-      '1.2',
+      '2.8',
       '--zcmp',
-      '18',
+      '20',
+      '--genmipmap',
+      originFlag,
+      '--assign_oetf',
+      'linear',
+    ];
+  }
+  if (role === 'linear') {
+    return [
+      '--t2',
+      '--encode',
+      'uastc',
+      '--uastc_quality',
+      '2',
+      '--uastc_rdo_l',
+      '3.8',
+      '--zcmp',
+      '20',
       '--genmipmap',
       originFlag,
       '--assign_oetf',
@@ -122,9 +139,9 @@ function toktxArgsFor(relPath, role) {
     '--encode',
     'etc1s',
     '--clevel',
-    '3',
+    '4',
     '--qlevel',
-    '220',
+    '185',
     '--genmipmap',
     originFlag,
     '--assign_oetf',
