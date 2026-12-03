@@ -23,6 +23,14 @@ export type StaticBatchOptions = {
   preserveNames?: ReadonlySet<string>;
   /** Freeze `matrixAutoUpdate = false` on static leaf meshes and static groups. Defaults to true. */
   freezeStaticMatrices?: boolean;
+  /**
+   * Merge compatible solid-color opaque `MeshStandardMaterial` meshes within each scope by
+   * encoding linear `color` + `(roughness, metalness)` into per-vertex attributes.
+   * Requires `roomVisibility.prepareMaterials()` to be called before and after batching.
+   */
+  mergeSolidMaterials?: boolean;
+  /** Optional dual-index LOD handler so LOD-matched meshes can also be batched without losing full detail. */
+  lodDetail?: RoomDetailMatcher;
 };
 
 export type StaticBatchStats = {
@@ -47,6 +55,15 @@ export type RoomBatchModel = {
 export type RoomDetailMatcher = {
   hasLodGeometry: (geometry: T.BufferGeometry) => boolean;
   isLoaded: () => boolean;
+  getLodPair?: (
+    geometry: T.BufferGeometry,
+  ) => { full: T.BufferAttribute | null; room: T.BufferAttribute } | undefined;
+  registerLodPair?: (
+    geometry: T.BufferGeometry,
+    full: T.BufferAttribute | null,
+    room: T.BufferAttribute,
+  ) => void;
+  unregisterLod?: (geometry: T.BufferGeometry) => void;
 };
 
 type BatchCandidate = {
@@ -132,21 +149,72 @@ function normalizedLayout(geometry: T.BufferGeometry): string {
     .join(',');
 }
 
-function cloneAndTransform(geometry: T.BufferGeometry, matrix: T.Matrix4, indexed: boolean) {
+function cloneAsFloat32(attr: T.BufferAttribute | T.InterleavedBufferAttribute): T.BufferAttribute {
+  return attr instanceof T.InterleavedBufferAttribute || !(attr.array instanceof Float32Array)
+    ? toFloat32Attribute(attr)
+    : attr.clone();
+}
+
+function fillVecAttribute(count: number, values: readonly number[]): T.Float32BufferAttribute {
+  const itemSize = values.length;
+  const out = new Float32Array(count * itemSize);
+  for (let i = 0; i < count; i++) {
+    const base = i * itemSize;
+    for (let k = 0; k < itemSize; k++) out[base + k] = values[k];
+  }
+  return new T.Float32BufferAttribute(out, itemSize);
+}
+
+type SolidPbrMergeSpec = {
+  hasNormalMap: boolean;
+  keepTangent: boolean;
+};
+
+function cloneAndTransform(
+  geometry: T.BufferGeometry,
+  matrix: T.Matrix4,
+  indexed: boolean,
+  indexOverride?: T.BufferAttribute | null,
+  solidPbr?: { material: T.MeshStandardMaterial; spec: SolidPbrMergeSpec },
+) {
   const copy = new T.BufferGeometry();
-  for (const [name, attr] of Object.entries(geometry.attributes)) {
-    if (
-      attr instanceof T.InterleavedBufferAttribute ||
-      ((name === 'position' || name === 'normal' || name === 'tangent') &&
-        !(attr.array instanceof Float32Array))
-    ) {
-      copy.setAttribute(name, toFloat32Attribute(attr));
-    } else {
-      copy.setAttribute(name, attr.clone());
+  if (solidPbr) {
+    const posAttr = geometry.getAttribute('position');
+    const normAttr = geometry.getAttribute('normal');
+    const count = posAttr.count;
+    copy.setAttribute('position', cloneAsFloat32(posAttr));
+    copy.setAttribute('normal', cloneAsFloat32(normAttr));
+    const uvAttr = geometry.getAttribute('uv');
+    copy.setAttribute(
+      'uv',
+      uvAttr && (solidPbr.spec.hasNormalMap || uvAttr.count === count)
+        ? cloneAsFloat32(uvAttr)
+        : new T.Float32BufferAttribute(new Float32Array(count * 2), 2),
+    );
+    if (solidPbr.spec.keepTangent) {
+      const tanAttr = geometry.getAttribute('tangent');
+      if (tanAttr) copy.setAttribute('tangent', cloneAsFloat32(tanAttr));
+    }
+    const { color, roughness, metalness } = solidPbr.material;
+    copy.setAttribute('color', fillVecAttribute(count, [color.r, color.g, color.b]));
+    copy.setAttribute('aStudioRM', fillVecAttribute(count, [roughness, metalness]));
+  } else {
+    for (const [name, attr] of Object.entries(geometry.attributes)) {
+      if (
+        attr instanceof T.InterleavedBufferAttribute ||
+        name === 'position' ||
+        name === 'normal' ||
+        name === 'tangent'
+      ) {
+        copy.setAttribute(name, cloneAsFloat32(attr));
+      } else {
+        copy.setAttribute(name, attr.clone());
+      }
     }
   }
-  if (geometry.index) {
-    copy.setIndex(geometry.index.clone());
+  const sourceIndex = indexOverride !== undefined ? indexOverride : geometry.index;
+  if (sourceIndex) {
+    copy.setIndex(sourceIndex.clone());
   } else if (indexed) {
     copy.setIndex(sequentialIndex(copy));
   }
@@ -154,17 +222,146 @@ function cloneAndTransform(geometry: T.BufferGeometry, matrix: T.Matrix4, indexe
   return copy;
 }
 
-function mergeCandidates(candidates: BatchCandidate[]): T.BufferGeometry | null {
-  const indexed = candidates.some(({ mesh }) => mesh.geometry.index !== null);
-  const copies = candidates.map(({ mesh, relMatrix }) =>
-    cloneAndTransform(mesh.geometry, relMatrix, indexed),
+function isNeutralPlaceholder(tex: T.Texture | null): boolean {
+  return tex !== null && tex.userData?.studioNeutralWhite === true;
+}
+
+function isSolidPbrMaterial(material: T.Material): material is T.MeshStandardMaterial {
+  if (!(material instanceof T.MeshStandardMaterial)) return false;
+  if ((material as T.MeshPhysicalMaterial).isMeshPhysicalMaterial) return false;
+  if (material.userData?.studioRoomBaseCompile !== true) return false;
+  if (
+    material.transparent ||
+    material.opacity < 1 ||
+    material.alphaTest > 0 ||
+    material.wireframe ||
+    material.vertexColors ||
+    material.flatShading ||
+    material.fog === false ||
+    material.emissive.r !== 0 ||
+    material.emissive.g !== 0 ||
+    material.emissive.b !== 0
+  )
+    return false;
+  if (
+    (material.map && !isNeutralPlaceholder(material.map)) ||
+    (material.roughnessMap && !isNeutralPlaceholder(material.roughnessMap)) ||
+    (material.metalnessMap && !isNeutralPlaceholder(material.metalnessMap)) ||
+    material.emissiveMap ||
+    material.aoMap ||
+    material.alphaMap ||
+    material.bumpMap ||
+    material.displacementMap ||
+    material.lightMap ||
+    material.envMap
+  )
+    return false;
+  return true;
+}
+
+function buildCombinedRoomIndex(
+  candidates: BatchCandidate[],
+  pairs: ReadonlyArray<{ full: T.BufferAttribute | null; room: T.BufferAttribute } | undefined>,
+  totalVerts: number,
+): T.BufferAttribute {
+  let totalIndices = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const p = pairs[i];
+    if (p) {
+      totalIndices += p.room.count;
+    } else {
+      const g = candidates[i].mesh.geometry;
+      totalIndices += g.index ? g.index.count : g.getAttribute('position').count;
+    }
+  }
+  const out = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+  let writePos = 0;
+  let vertexOffset = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const g = candidates[i].mesh.geometry;
+    const vertCount = g.getAttribute('position').count;
+    const p = pairs[i];
+    const src = p ? p.room : g.index;
+    if (src) {
+      const arr = src.array;
+      for (let k = 0; k < src.count; k++) {
+        out[writePos++] = arr[k] + vertexOffset;
+      }
+    } else {
+      for (let k = 0; k < vertCount; k++) {
+        out[writePos++] = k + vertexOffset;
+      }
+    }
+    vertexOffset += vertCount;
+  }
+  return new T.BufferAttribute(out, 1);
+}
+
+function createSolidPbrBatchMaterial(candidates: BatchCandidate[]): T.MeshStandardMaterial {
+  const firstMat = candidates[0].mesh.material as T.MeshStandardMaterial;
+  const material = new T.MeshStandardMaterial({
+    name: 'Studio vertex PBR batch',
+    color: 0xffffff,
+    roughness: 1,
+    metalness: 1,
+    vertexColors: true,
+    side: firstMat.side,
+    envMapIntensity: firstMat.envMapIntensity,
+    normalMap: firstMat.normalMap,
+    normalScale: firstMat.normalScale.clone(),
+    normalMapType: firstMat.normalMapType,
+  });
+  material.userData.studioVertexPbr = true;
+  if (candidates.every((c) => c.mesh.material.userData?.studioMatte === true)) {
+    material.userData.studioMatte = true;
+  }
+  return material;
+}
+
+function mergeCandidates(
+  candidates: BatchCandidate[],
+  lodDetail?: RoomDetailMatcher,
+  solidPbrSpec?: SolidPbrMergeSpec,
+): {
+  geometry: T.BufferGeometry;
+  material: T.Material;
+  roomIndex?: T.BufferAttribute;
+} | null {
+  const pairs =
+    lodDetail?.isLoaded() && lodDetail.getLodPair
+      ? candidates.map(({ mesh }) => lodDetail.getLodPair!(mesh.geometry))
+      : undefined;
+  const hasAnyLod = pairs?.some(Boolean) ?? false;
+  const indexed =
+    hasAnyLod ||
+    candidates.some(({ mesh }, i) => {
+      const src = pairs?.[i] ? pairs[i]!.full : mesh.geometry.index;
+      return src !== null;
+    });
+  const copies = candidates.map(({ mesh, relMatrix }, i) =>
+    cloneAndTransform(
+      mesh.geometry,
+      relMatrix,
+      indexed,
+      pairs?.[i] ? pairs[i]!.full : undefined,
+      solidPbrSpec
+        ? { material: mesh.material as T.MeshStandardMaterial, spec: solidPbrSpec }
+        : undefined,
+    ),
   );
   const merged = mergeGeometries(copies, false);
   for (const copy of copies) copy.dispose();
   if (!merged) return null;
   merged.computeBoundingBox();
   merged.computeBoundingSphere();
-  return merged;
+  const roomIndex =
+    hasAnyLod && pairs
+      ? buildCombinedRoomIndex(candidates, pairs, merged.getAttribute('position').count)
+      : undefined;
+  const material = solidPbrSpec
+    ? createSolidPbrBatchMaterial(candidates)
+    : candidates[0].mesh.material;
+  return { geometry: merged, material, roomIndex };
 }
 
 export function batchStaticSubtree(
@@ -186,6 +383,8 @@ export function batchStaticSubtree(
     skipMesh,
     preserveNames,
     freezeStaticMatrices = true,
+    mergeSolidMaterials = false,
+    lodDetail,
   } = options;
 
   root.updateMatrixWorld(true);
@@ -263,14 +462,41 @@ export function batchStaticSubtree(
             const relMatrix = new T.Matrix4().multiplyMatrices(invScopeWorld, child.matrixWorld);
             // Skip mirrored negative-determinant transforms to avoid flipping triangle winding.
             if (relMatrix.determinant() < 0) continue;
-            const key = [
-              child.material.id,
-              child.castShadow,
-              child.receiveShadow,
-              child.layers.mask,
-              child.renderOrder,
-              getLayout(child.geometry),
-            ].join(':');
+            const mat = child.material;
+            let key: string;
+            if (
+              mergeSolidMaterials &&
+              isSolidPbrMaterial(mat) &&
+              child.geometry.getAttribute('normal') &&
+              (!mat.normalMap || child.geometry.getAttribute('uv'))
+            ) {
+              const hasNormalMap = mat.normalMap !== null;
+              const keepTangent = hasNormalMap && Boolean(child.geometry.getAttribute('tangent'));
+              key = [
+                'solid-pbr',
+                hasNormalMap ? mat.normalMap!.uuid : 'none',
+                hasNormalMap
+                  ? `${mat.normalScale.x.toFixed(3)},${mat.normalScale.y.toFixed(3)},${mat.normalMapType}`
+                  : '',
+                keepTangent ? 'tan' : 'notan',
+                mat.side,
+                mat.envMapIntensity.toFixed(3),
+                child.castShadow,
+                child.receiveShadow,
+                child.layers.mask,
+                child.renderOrder,
+              ].join(':');
+            } else {
+              key = [
+                'exact',
+                mat.id,
+                child.castShadow,
+                child.receiveShadow,
+                child.layers.mask,
+                child.renderOrder,
+                getLayout(child.geometry),
+              ].join(':');
+            }
             const list = batches.get(key);
             if (list) list.push({ mesh: child, relMatrix });
             else batches.set(key, [{ mesh: child, relMatrix }]);
@@ -284,12 +510,34 @@ export function batchStaticSubtree(
 
     collect(scopeRoot);
 
-    for (const candidates of batches.values()) {
+    for (const [key, candidates] of batches.entries()) {
       if (candidates.length < 2) continue;
-      const geometry = mergeCandidates(candidates);
-      if (!geometry) continue;
       const first = candidates[0].mesh;
-      const merged = new T.Mesh(geometry, first.material);
+      let solidPbrSpec: SolidPbrMergeSpec | undefined;
+      if (key.startsWith('solid-pbr:')) {
+        const sameMat = candidates.every((c) => c.mesh.material.id === first.material.id);
+        const layout0 = getLayout(first.geometry);
+        const sameLayout =
+          sameMat && candidates.every((c) => getLayout(c.mesh.geometry) === layout0);
+        if (!sameLayout) {
+          const firstMat = first.material as T.MeshStandardMaterial;
+          const hasNormalMap = firstMat.normalMap !== null;
+          solidPbrSpec = {
+            hasNormalMap,
+            keepTangent: hasNormalMap && Boolean(first.geometry.getAttribute('tangent')),
+          };
+        }
+      }
+      const res = mergeCandidates(candidates, lodDetail, solidPbrSpec);
+      if (!res) continue;
+      const { geometry, material, roomIndex } = res;
+      if (roomIndex && lodDetail?.registerLodPair) {
+        lodDetail.registerLodPair(geometry, geometry.index, roomIndex);
+        for (let i = 0; i < candidates.length; i++) {
+          lodDetail.unregisterLod?.(candidates[i].mesh.geometry);
+        }
+      }
+      const merged = new T.Mesh(geometry, material);
       merged.name = (scopeRoot.name || 'Static') + ' · batched surfaces';
       merged.castShadow = first.castShadow;
       merged.receiveShadow = first.receiveShadow;
@@ -356,7 +604,7 @@ export function batchRoomStaticGeometry(
     if (
       DYNAMIC_TARGET_TYPES.has(target.type) ||
       DYNAMIC_TARGET_IDS.has(target.id) ||
-      target.onInspect !== undefined
+      (target.onInspect !== undefined && target.object.userData.studioBatchStaticShell !== true)
     ) {
       skipSubtrees.add(target.object);
       movableRoots.add(target.object);
@@ -365,12 +613,16 @@ export function batchRoomStaticGeometry(
     }
   }
 
-  const skipGeometry = detail
-    ? (geometry: T.BufferGeometry) =>
-        detail.isLoaded()
-          ? detail.hasLodGeometry(geometry)
-          : (geometry.attributes.position?.count ?? 0) >= UNLOADED_LOD_MIN_VERTICES
-    : undefined;
+  const canDualIndexLod = Boolean(
+    detail && detail.isLoaded() && detail.getLodPair && detail.registerLodPair,
+  );
+  const skipGeometry =
+    detail && !canDualIndexLod
+      ? (geometry: T.BufferGeometry) =>
+          detail.isLoaded()
+            ? detail.hasLodGeometry(geometry)
+            : (geometry.attributes.position?.count ?? 0) >= UNLOADED_LOD_MIN_VERTICES
+      : undefined;
 
   return batchStaticSubtree(model.interior, {
     skipSubtrees,
@@ -379,5 +631,7 @@ export function batchRoomStaticGeometry(
     skipGeometry,
     preserveNames: PRESERVED_MESH_NAMES,
     freezeStaticMatrices: true,
+    mergeSolidMaterials: true,
+    lodDetail: canDualIndexLod ? (detail ?? undefined) : undefined,
   });
 }

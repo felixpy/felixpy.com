@@ -180,6 +180,10 @@ function CameraRig(
   const authoringMode = useRef(
     import.meta.env.DEV && new URLSearchParams(location.search).get('review') === 'authoring',
   );
+  const disableRoomLod = useRef(new URLSearchParams(location.search).get('studio-lod') === 'off');
+  const disableRoomBatch = useRef(
+    new URLSearchParams(location.search).get('studio-batch') === 'off',
+  );
   const workbenchWarmup = useRef(
     new URLSearchParams(location.search).get('studio-warmup') === 'workbench',
   );
@@ -562,10 +566,11 @@ function CameraRig(
     };
     if (props.fullPrewarm) {
       live.current.onProgress(0.15, 'Loading room geometry & textures...');
-      const lodPromise = !authoringMode.current
-        ? (roomMeshes.current?.preload() ?? Promise.resolve())
-        : Promise.resolve();
-      if (!authoringMode.current) roomMeshes.current?.select(true);
+      const lodPromise =
+        !authoringMode.current && !disableRoomLod.current
+          ? (roomMeshes.current?.preload() ?? Promise.resolve())
+          : Promise.resolve();
+      if (!authoringMode.current && !disableRoomLod.current) roomMeshes.current?.select(true);
       const rearPromise = model.prepareRear();
       const fixturePromise = model.preloadFixtureReflections();
       const windowScenesPromise = model.preloadWindowScenes(renderer, false);
@@ -583,8 +588,11 @@ function CameraRig(
         performance.mark('studio-room-material-prep-start');
         visibility.prepareMaterials();
         finishNormals.current?.();
-        roomMeshes.current?.refresh();
-        batchRoomStaticGeometry(model, roomMeshes.current ?? undefined);
+        if (!disableRoomLod.current) roomMeshes.current?.refresh();
+        if (!disableRoomBatch.current) {
+          batchRoomStaticGeometry(model, roomMeshes.current ?? undefined);
+          visibility.prepareMaterials();
+        }
         model.zoneCuller.refreshBounds();
         hoverPicker.invalidate();
         performance.mark('studio-room-material-prep-end');
@@ -600,8 +608,11 @@ function CameraRig(
         rearDone = true;
         visibility.prepareMaterials();
         finishNormals.current?.();
-        roomMeshes.current?.refresh();
-        batchRoomStaticGeometry(model, roomMeshes.current ?? undefined);
+        if (!disableRoomLod.current) roomMeshes.current?.refresh();
+        if (!disableRoomBatch.current) {
+          batchRoomStaticGeometry(model, roomMeshes.current ?? undefined);
+          visibility.prepareMaterials();
+        }
         model.zoneCuller.refreshBounds();
         hoverPicker.invalidate();
         props.detailRevision.current++;
@@ -1393,6 +1404,7 @@ function CameraRig(
     const authoring = authoringMode.current;
     const roomLodActive =
       !authoring &&
+      !disableRoomLod.current &&
       (load.complete || props.fullPrewarm) &&
       (isStation(current) || atWindow(current) || current === 'computer' || current === 'case');
     if (roomLodActive) {
