@@ -1816,7 +1816,7 @@ test('the loader advances before the room arrives and completes after it is read
   }
 });
 
-test('mobile opens the public profile directly and computes experience from July 2014', async ({
+test('mobile without WebGL2 falls back to the public profile and computes experience from July 2014', async ({
   page,
 }) => {
   const studioRequests: string[] = [];
@@ -1852,25 +1852,33 @@ test('mobile opens the public profile directly and computes experience from July
   await page.clock.setFixedTime(new Date('2027-07-02T12:00:00Z'));
   await page.reload();
   await expect(page.getByText('13 years', { exact: true })).toBeVisible();
-  await expect(page.locator('html')).not.toHaveAttribute('data-studio-graphics-probed', 'true');
+  await expect(page.locator('html')).toHaveAttribute('data-studio-graphics-probed', 'true');
   await page.setViewportSize({ width: 1100, height: 780 });
   await expect(page.locator('.mobile-home')).toBeVisible();
   await expect(page.locator('.compact-studio, .studio')).toHaveCount(0);
-  await expect(page.locator('html')).not.toHaveAttribute('data-studio-graphics-probed', 'true');
   expect(studioRequests).toEqual([]);
 });
 
-test('a wide iPad with a desktop UA still opens the public profile', async ({ page }) => {
+test('a wide iPad with a desktop UA still resolves mobile fallback without WebGL2', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1366, height: 1024 });
   await page.addInitScript((userAgent) => {
     Object.defineProperties(navigator, {
       userAgent: { value: userAgent },
       maxTouchPoints: { value: 5 },
     });
+    HTMLCanvasElement.prototype.getContext = new Proxy(HTMLCanvasElement.prototype.getContext, {
+      apply(getContext, canvas, args) {
+        if (args[0] === 'webgl2') return null;
+        return Reflect.apply(getContext, canvas, args);
+      },
+    });
   }, devices['Desktop Safari'].userAgent);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/');
   await expect(page.locator('.mobile-home')).toBeVisible();
+  await expect(page.locator('.compact-studio, .studio')).toHaveCount(0);
   await expect(page.locator('head > link[href$="room-parts.bpk"]')).toHaveCount(0);
 });
 

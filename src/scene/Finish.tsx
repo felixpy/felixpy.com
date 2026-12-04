@@ -47,6 +47,9 @@ export function Finish({
   forceAllZones,
   onPrewarmProgress,
   onPrewarmDone,
+  paused = false,
+  idleFpsCap = null,
+  maxDpr,
 }: {
   enabled: boolean;
   look: RoomLook;
@@ -71,6 +74,9 @@ export function Finish({
   forceAllZones?: RefObject<boolean>;
   onPrewarmProgress?: (ratio: number, status: string) => void;
   onPrewarmDone?: () => void;
+  paused?: boolean;
+  idleFpsCap?: number | null;
+  maxDpr?: number;
 }) {
   const { gl, scene, camera, size, viewport, setDpr } = useThree();
   const device = useMemo(() => detectGraphicsProfile(gl.getContext()), [gl]);
@@ -116,6 +122,7 @@ export function Finish({
   );
   const activeTier = useRef<GraphicsTier>(device.tier);
   const wasInComputer = useRef(false);
+  const wasInteracting = useRef(false);
   const lastLook = useRef<RoomLook>(look);
   useEffect(() => () => firstFrame.dispose(), [firstFrame]);
   useEffect(() => () => grade.dispose(), [grade]);
@@ -128,6 +135,7 @@ export function Finish({
     output: OutputPass;
   } | null>(null);
   const lastRoomFrame = useRef(0);
+  const lastIdleFrame = useRef(-1);
   const frameMarker = useRef<ReturnType<
     typeof import('./room-frame-marker').roomFrameMarker
   > | null>(null);
@@ -207,11 +215,23 @@ export function Finish({
           sample.current.headroom =
             0;
         lastRoomFrame.current = 0;
+        lastIdleFrame.current = -1;
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [gl]);
+
+  useEffect(() => {
+    if (paused) return;
+    sample.current.frames =
+      sample.current.slowFrames =
+      sample.current.elapsed =
+      sample.current.headroom =
+        0;
+    lastRoomFrame.current = 0;
+    lastIdleFrame.current = -1;
+  }, [paused]);
 
   useEffect(() => {
     if (!useLegacyGtao) return;
@@ -255,7 +275,7 @@ export function Finish({
   }, [camera, enabled, gl, scene, size.width, size.height, viewport.dpr]);
 
   useFrame(({ clock }, delta) => {
-    if (document.hidden) return;
+    if (document.hidden || paused) return;
     const active = pipeline.current;
     if (fullPrewarm && firstPicture.current !== 'drawn') {
       if (prewarmStage.current === 'waiting') {
@@ -441,8 +461,22 @@ export function Finish({
       if (!inComputer) lastRoomFrame.current = 0;
     }
     if (inComputer && !lookChanged && now - lastRoomFrame.current < 0.25) return;
-    lastRoomFrame.current = now;
     const isInteracting = interacting.current;
+    const interactionChanged = wasInteracting.current !== isInteracting;
+    if (interactionChanged) wasInteracting.current = isInteracting;
+    const hasIdleCap = idleFpsCap !== null && idleFpsCap > 0;
+    if (
+      hasIdleCap &&
+      firstPicture.current === 'drawn' &&
+      !isInteracting &&
+      !lookChanged &&
+      lastIdleFrame.current >= 0 &&
+      now - lastIdleFrame.current < 0.9 / idleFpsCap
+    ) {
+      return;
+    }
+    lastRoomFrame.current = now;
+    lastIdleFrame.current = now;
     const drs = interactionDrs.current;
     const allowInteractionDrs =
       firstPicture.current === 'drawn' &&
@@ -472,14 +506,25 @@ export function Finish({
       drs.releasedAt = 0;
       if (drs.restDpr > 0) setDpr(drs.restDpr);
     }
-    if (
+    const desktopDrsSample =
       firstPicture.current === 'drawn' &&
       !inComputer &&
       !nativeLow &&
+      !hasIdleCap &&
       !drs.active &&
       !isInteracting &&
-      delta < 0.1
-    ) {
+      delta < 0.1;
+    const mobileDrsSample =
+      firstPicture.current === 'drawn' &&
+      !inComputer &&
+      !nativeLow &&
+      hasIdleCap &&
+      !enabled &&
+      !drs.active &&
+      isInteracting &&
+      !interactionChanged &&
+      delta < 0.1;
+    if (desktopDrsSample) {
       const timing = sample.current;
       timing.elapsed += delta;
       if (delta > 1 / 42) timing.slowFrames++;
@@ -487,6 +532,7 @@ export function Finish({
         if (++timing.frames >= 3 && timing.elapsed >= 0.75) {
           const average = timing.elapsed / timing.frames;
           const floorScale = device.minScale;
+          const lowCeiling = Math.min(window.devicePixelRatio || 1, maxDpr ?? 1);
           if (average > 1 / 42 && timing.slowFrames * 2 >= timing.frames) {
             const next = Math.max(
               floorScale,
@@ -494,10 +540,10 @@ export function Finish({
             );
             if (next < viewport.dpr) setLowScale(next);
             timing.headroom = 0;
-          } else if (average < 1 / 55 && viewport.dpr < 1) {
+          } else if (average < 1 / 55 && viewport.dpr < lowCeiling) {
             timing.headroom += timing.elapsed;
             if (timing.headroom >= 8) {
-              setLowScale(Math.min(1, viewport.dpr + 0.125));
+              setLowScale(Math.min(lowCeiling, viewport.dpr + 0.125));
               timing.headroom = 0;
             }
           } else timing.headroom = 0;
@@ -505,7 +551,7 @@ export function Finish({
         }
       } else if (++timing.frames >= 8 && timing.elapsed >= 1.2) {
         const average = timing.elapsed / timing.frames;
-        const ceilingDpr = Math.min(window.devicePixelRatio || 1, device.maxDpr, 1.5);
+        const ceilingDpr = Math.min(window.devicePixelRatio || 1, device.maxDpr, maxDpr ?? 1.5);
         if (average > 1 / 38 && timing.slowFrames * 2 >= timing.frames) {
           if (activeTier.current === 'ultra') activeTier.current = 'high';
           else if (activeTier.current === 'high') activeTier.current = 'balanced';
@@ -520,6 +566,28 @@ export function Finish({
             setDpr(Math.min(ceilingDpr, viewport.dpr + 0.125));
             activeTier.current = device.tier;
             gl.domElement.dataset.graphicsTier = activeTier.current;
+            timing.headroom = 0;
+          }
+        } else timing.headroom = 0;
+        timing.frames = timing.slowFrames = timing.elapsed = 0;
+      }
+    } else if (mobileDrsSample) {
+      const timing = sample.current;
+      timing.elapsed += delta;
+      if (delta > 1 / 38) timing.slowFrames++;
+      if (++timing.frames >= 6 && timing.elapsed >= 0.75) {
+        const average = timing.elapsed / timing.frames;
+        const floorScale = device.minScale;
+        const lowCeiling = Math.min(window.devicePixelRatio || 1, maxDpr ?? 1);
+        if (average > 1 / 38 && timing.slowFrames * 2 >= timing.frames) {
+          const step = viewport.dpr > 1.5 ? 0.25 : 0.125;
+          const next = Math.max(floorScale, Math.floor((viewport.dpr - step) * 8 + 1e-6) / 8);
+          if (next < viewport.dpr) setLowScale(next);
+          timing.headroom = 0;
+        } else if (average < 1 / 55 && viewport.dpr < lowCeiling) {
+          timing.headroom += timing.elapsed;
+          if (timing.headroom >= 4) {
+            setLowScale(Math.min(lowCeiling, viewport.dpr + 0.125));
             timing.headroom = 0;
           }
         } else timing.headroom = 0;
