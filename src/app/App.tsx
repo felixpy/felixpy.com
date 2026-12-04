@@ -6,14 +6,12 @@ import {
   useEffect,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
-  type RefObject,
 } from 'react';
 import { pressRemote, type Environment } from './environment';
 import { deterministicReview, loadEnvironment, saveEnvironment } from './environment-preferences';
 import { graphicsDevice } from './graphics-device';
-import { isMobileDevice } from './mobile-device';
+import { resolveStudioFormFactor, resolveStudioPlatformProfile } from './studio-platform';
 import { lightForTarget, toggleHomeLight, type HomeLightId } from './home-lights';
 import type { AppID, InspectionLink, Mode, StudioControls, Target } from '../scene/interaction';
 import type { ComputerSession } from '../desktop/Desktop';
@@ -24,6 +22,8 @@ const Desktop = lazy(loadDesktop);
 import { useStudioMusic } from '../desktop/apps/music/useStudioMusic';
 import LoadingScreen from './ui/LoadingScreen';
 import FpsMeter from './ui/FpsMeter';
+import MobileProfileOverlay from './ui/MobileProfileOverlay';
+import StudioHud, { type HoverCueHandle } from './ui/StudioHud';
 import { useRainAudio } from './hooks/useRainAudio';
 import { useWindowConditions } from './hooks/useWindowConditions';
 import { cityName, local } from './locale';
@@ -52,65 +52,30 @@ class RendererBoundary extends Component<
   }
 }
 
-type HoverCueHandle = {
-  update: (text: string, point?: { x: number; y: number }) => void;
-};
-
-function HoverCue({
-  ready,
-  handleRef,
-}: {
-  ready: boolean;
-  handleRef: RefObject<HoverCueHandle | null>;
-}) {
-  const [text, setText] = useState('');
-  const cue = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    handleRef.current = {
-      update(nextText, point) {
-        if (point && cue.current) {
-          cue.current.style.setProperty(
-            '--cue-x',
-            Math.max(16, Math.min(window.innerWidth - 240, point.x + 17)) + 'px',
-          );
-          cue.current.style.setProperty(
-            '--cue-y',
-            Math.max(16, Math.min(window.innerHeight - 58, point.y + 18)) + 'px',
-          );
-        }
-        setText((current) => (current === nextText ? current : nextText));
-      },
-    };
-    return () => {
-      handleRef.current = null;
-    };
-  }, [handleRef]);
-
-  return (
-    <div
-      className="world-cue"
-      ref={cue}
-      aria-live="polite"
-      style={{ '--cue-x': '50%', '--cue-y': '54%' } as CSSProperties}
-    >
-      {ready && text && (
-        <>
-          <kbd>E</kbd>
-          <span>{text}</span>
-        </>
-      )}
-    </div>
-  );
-}
-
 export default function App({ prepareFonts }: { prepareFonts: () => Promise<unknown> }) {
-  const [mobile] = useState(() => isMobileDevice(navigator));
-  const [graphics] = useState(() => (mobile ? null : graphicsDevice()));
-  const webGL = graphics?.available === true;
+  const [{ graphics, platform }] = useState(() => {
+    const formFactor = resolveStudioFormFactor({
+      navigator,
+      search: window.location.search,
+    });
+    const detected = graphicsDevice(formFactor === 'mobile');
+    return {
+      graphics: detected,
+      platform: resolveStudioPlatformProfile({
+        navigator,
+        search: window.location.search,
+        graphics: detected,
+      }),
+    };
+  });
+  const webGL = graphics.available;
+  const isMobile = platform.formFactor === 'mobile';
+  const isDesktopSurface = platform.interaction.computerSurface === 'desktop-os';
   const [ready, setReady] = useState(false);
   const [studio, setStudio] = useState<StudioModule | null>(null);
   const [studioUnavailable, setStudioUnavailable] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+  const [mobileProfileOpen, setMobileProfileOpen] = useState(false);
   const StudioView = studio?.default;
   const [progress, setProgress] = useState(0);
   const [loadStatus, setLoadStatus] = useState('');
@@ -118,17 +83,24 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
     setProgress(ratio);
     if (status) setLoadStatus(status);
   }, []);
-  const [environment, setEnvironment] = useState(() => loadEnvironment(graphics?.quality ?? 'low'));
+  const [environment, setEnvironment] = useState(() =>
+    loadEnvironment(platform.rendering.defaultQuality),
+  );
   const manualConditions = useWindowConditions(
     environment.city,
-    !deterministicReview && webGL,
+    !deterministicReview && webGL && !contextLost,
     setEnvironment,
   );
-  const music = useStudioMusic(!mobile && (!webGL || ready));
+  const music = useStudioMusic(isDesktopSurface && (!webGL || ready));
   const t = (en: string, zh: string) => local(environment.locale, en, zh);
   const [mode, setMode] = useState<Mode>('room');
   useRainAudio(
-    environment.weather === '雨' && environment.rainAudio && webGL && ready,
+    environment.weather === '雨' &&
+      environment.rainAudio &&
+      webGL &&
+      ready &&
+      !mobileProfileOpen &&
+      !contextLost,
     mode === 'remote' || mode === 'window',
     environment.blinds,
   );
@@ -166,8 +138,8 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
   }, [webGL, prepareFonts]);
 
   useEffect(() => {
-    if (ready) void loadDesktop();
-  }, [ready]);
+    if (ready && isDesktopSurface) void loadDesktop();
+  }, [ready, isDesktopSurface]);
 
   useEffect(() => {
     const keepPageFocus = (event: KeyboardEvent) => {
@@ -176,7 +148,10 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
         !event.ctrlKey &&
         !event.metaKey &&
         !event.altKey &&
-        !(event.target instanceof Element && event.target.closest('[data-phone-home]'))
+        !(
+          event.target instanceof Element &&
+          event.target.closest('[data-phone-home], [data-mobile-profile-overlay]')
+        )
       )
         event.preventDefault();
     };
@@ -199,17 +174,32 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
     setEnvironment((current) => ({
       ...current,
       ...patch,
-      ...(patch.automaticQuality && graphics ? { quality: graphics.quality } : {}),
+      ...(patch.automaticQuality ? { quality: platform.rendering.defaultQuality } : {}),
     }));
   function handleMode(next: Mode, app?: AppID, link?: InspectionLink) {
     setMode(next);
     hoverCue.current?.update('');
     setInspectionLink(link);
-    if (next === 'computer' && app)
+    if (next !== 'computer') setMobileProfileOpen(false);
+    else if (!isDesktopSurface && environment.reducedMotion) setMobileProfileOpen(true);
+    if (next === 'computer' && isDesktopSurface && app)
       setRequest((prev) => ({ id: app, sequence: prev.sequence + 1 }));
   }
   const handleHover = useCallback((text: string, point?: { x: number; y: number }) => {
     hoverCue.current?.update(text, point);
+  }, []);
+  const handleComputerReady = useCallback(() => {
+    if (!isDesktopSurface) setMobileProfileOpen(true);
+  }, [isDesktopSurface]);
+  const handleContextLost = useCallback(() => {
+    setContextLost(true);
+  }, []);
+  const handleCloseMobileProfile = useCallback(() => {
+    setMobileProfileOpen(false);
+    controls.current?.exit();
+  }, []);
+  const handleExit = useCallback(() => {
+    controls.current?.exit();
   }, []);
   function toggleLight(id: HomeLightId) {
     setEnvironment((current) => toggleHomeLight(current, id));
@@ -248,7 +238,11 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
     }
   }
 
-  const simple = (
+  const fallback = isMobile ? (
+    <main className="mobile-home">
+      <Profile mobile locale={environment.locale} animate={!environment.reducedMotion} />
+    </main>
+  ) : (
     <main className="compact-studio">
       <Suspense fallback={null}>
         <Desktop
@@ -264,27 +258,27 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
       <FpsMeter />
     </main>
   );
-  if (mobile)
-    return (
-      <main className="mobile-home">
-        <Profile mobile locale={environment.locale} animate={!environment.reducedMotion} />
-      </main>
-    );
-  if (!webGL || studioUnavailable) return simple;
+  if (!webGL || studioUnavailable || contextLost) return fallback;
 
   return (
-    <RendererBoundary fallback={simple}>
+    <RendererBoundary fallback={fallback}>
       <main
         className="studio"
         aria-label={t('Felix Yang’s studio', 'Felix Yang 的工作室')}
         aria-describedby="studio-room-help"
         data-mode={mode}
+        data-platform={platform.formFactor}
       >
         <p id="studio-room-help" className="sr-only">
-          {t(
-            'Drag or use the arrow keys to look around. Scroll to zoom. Click an object to examine it, or click the workbench or gear rack to move closer. Press Escape to put an object back or leave the current view.',
-            '拖动或按方向键环顾，滚动鼠标滚轮缩放。点击物件检视，点击工作台或装备架走近查看。按 Esc 放回物件或离开当前视角。',
-          )}
+          {platform.interaction.showKeyboardHints
+            ? t(
+                'Drag or use the arrow keys to look around. Scroll to zoom. Click an object to examine it, or click the workbench or gear rack to move closer. Press Escape to put an object back or leave the current view.',
+                '拖动或按方向键环顾，滚动鼠标滚轮缩放。点击物件检视，点击工作台或装备架走近查看。按 Esc 放回物件或离开当前视角。',
+              )
+            : t(
+                'Drag to look around. Pinch to zoom. Tap an object to examine it, or tap the workbench or gear rack to move closer. Tap the back button to put an object back or leave the current view.',
+                '拖动环顾四周，双指捏合缩放。轻点物件检视，轻点工作台或装备架走近查看。轻点返回按钮放回物件或离开当前视角。',
+              )}
         </p>
         {!ready && (
           <LoadingScreen
@@ -293,10 +287,12 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
             reducedMotion={environment.reducedMotion}
           />
         )}
-        {ready && <FpsMeter />}
+        {ready && !mobileProfileOpen && <FpsMeter />}
         {StudioView && (
           <StudioView
-            initialLowScale={graphics?.initialLowScale ?? 1}
+            platform={platform}
+            paused={mobileProfileOpen}
+            initialLowScale={graphics.initialLowScale}
             computerLocked={computerSession === 'locked'}
             mode={mode}
             environment={environment}
@@ -307,6 +303,8 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
             onHover={handleHover}
             onReady={() => setReady(true)}
             onProgress={handleProgress}
+            onContextLost={handleContextLost}
+            onComputerReady={handleComputerReady}
             musicLevels={music.levels}
             musicPlaying={music.playing}
             screen={screen}
@@ -324,50 +322,16 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
         >
           {t('Open computer', '打开电脑')}
         </button>
-        {ready && mode === 'bench' && (
-          <div className="workbench-exit-hint">
-            <kbd>Esc</kbd> {t('Return to the computer desk', '回到电脑桌')}
-          </div>
-        )}
-        <HoverCue ready={ready} handleRef={hoverCue} />
-        <div
-          className="object-caption"
-          ref={objectCaption}
-          hidden={
-            !ready ||
-            ![
-              'inspect',
-              'case',
-              'remote',
-              'map',
-              'board',
-              'gear',
-              'bookshelf',
-              'drawer',
-              'window',
-            ].includes(mode)
-          }
-        >
-          {hint && !['board', 'gear', 'drawer', 'window'].includes(mode) && (
-            <div className="interaction-caption" aria-live="polite">
-              {hint}
-            </div>
-          )}
-          <button
-            className="inspection-exit"
-            type="button"
-            onClick={() => controls.current?.exit()}
-          >
-            <kbd>Esc</kbd>
-            <span>
-              {mode === 'drawer'
-                ? t('Close drawer', '关闭抽屉')
-                : ['case', 'map', 'board', 'gear', 'bookshelf', 'window'].includes(mode)
-                  ? t('Back', '返回')
-                  : t('Put back', '放回')}
-            </span>
-          </button>
-        </div>
+        <StudioHud
+          ready={ready}
+          mode={mode}
+          locale={environment.locale}
+          hint={hint}
+          showKeyboardHints={platform.interaction.showKeyboardHints}
+          hoverCueRef={hoverCue}
+          objectCaptionRef={objectCaption}
+          onExit={handleExit}
+        />
         {mode === 'inspect' && inspectionLink?.region && (
           <a
             ref={inspectionAnchor}
@@ -378,23 +342,32 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
             aria-label={t('Felix on X', 'Felix 的 X 主页')}
           />
         )}
-        <div ref={screen} className="screen-anchor" data-visible="false" data-interactive="false">
-          {(ready || mode === 'computer' || request.sequence > 0) && (
-            <Suspense fallback={null}>
-              <Desktop
-                request={request}
-                session={computerSession}
-                setSession={setComputerSession}
-                compact={false}
-                visible={mode === 'computer'}
-                environment={environment}
-                setEnvironment={updateEnvironment}
-                music={music}
-                onExit={() => controls.current?.exit()}
-              />
-            </Suspense>
-          )}
-        </div>
+        {isDesktopSurface && (
+          <div ref={screen} className="screen-anchor" data-visible="false" data-interactive="false">
+            {(ready || mode === 'computer' || request.sequence > 0) && (
+              <Suspense fallback={null}>
+                <Desktop
+                  request={request}
+                  session={computerSession}
+                  setSession={setComputerSession}
+                  compact={false}
+                  visible={mode === 'computer'}
+                  environment={environment}
+                  setEnvironment={updateEnvironment}
+                  music={music}
+                  onExit={handleExit}
+                />
+              </Suspense>
+            )}
+          </div>
+        )}
+        {!isDesktopSurface && mobileProfileOpen && (
+          <MobileProfileOverlay
+            locale={environment.locale}
+            animate={!environment.reducedMotion}
+            onClose={handleCloseMobileProfile}
+          />
+        )}
       </main>
     </RendererBoundary>
   );

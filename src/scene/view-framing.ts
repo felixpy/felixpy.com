@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { viewFov } from './camera';
+import { roomCameraBounds, viewFov } from './camera';
 import type { HardwareOrbit, WallView } from './interaction';
 import { workshopLayout } from './layout';
 
@@ -13,20 +13,38 @@ export type WallFocus = FramedObject & {
   panY: number;
 };
 
-export function frameWallSurface(wall: WallFocus, aspect: number, position: T.Vector3) {
+export function frameWallSurface(
+  wall: WallFocus,
+  aspect: number,
+  position: T.Vector3,
+  baseFov = viewFov,
+  wallFov = wall.fov,
+) {
   const { min, max } = wall.bounds;
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
   const height = max.y - min.y;
-  const halfFrame = Math.max(height, (max.x - min.x) / aspect) / 1.79;
-  const distance = halfFrame / Math.tan(T.MathUtils.degToRad(viewFov / 2));
+  const halfFrame = Math.max(height, (max.x - min.x) / safeAspect) / 1.79;
+  const halfTan = Math.tan(T.MathUtils.degToRad(baseFov / 2));
+  const rawDistance = halfFrame / halfTan;
+  const maxDistance = Math.max(0.35, roomCameraBounds.maxZ - wall.center.z);
+  const distance = Math.min(rawDistance, maxDistance);
   const rise = wall.type === 'board' ? distance * 0.06 : 0;
   let centerY = wall.center.y - height * 0.027;
   if (wall.type === 'bookshelf') {
-    const visibleHalfHeight = distance * Math.tan(T.MathUtils.degToRad(wall.fov / 2));
-    const limit = Math.max(0, ((1 - visibleHalfHeight / halfFrame) * height) / 2);
+    const visibleHalfHeight = distance * Math.tan(T.MathUtils.degToRad(wallFov / 2));
+    const framedHalfHeight = distance * halfTan;
+    const limit = Math.max(
+      0,
+      ((1 - visibleHalfHeight / Math.max(framedHalfHeight, 1e-4)) * height) / 2,
+    );
     wall.panY = T.MathUtils.clamp(wall.panY, -limit, limit);
     centerY = wall.center.y + wall.panY;
   }
-  position.set(wall.center.x, centerY + rise, wall.center.z + distance);
+  position.set(
+    T.MathUtils.clamp(wall.center.x, roomCameraBounds.minX, roomCameraBounds.maxX),
+    T.MathUtils.clamp(centerY + rise, roomCameraBounds.minY, roomCameraBounds.maxY),
+    wall.center.z + distance,
+  );
   return -Math.atan2(rise, distance);
 }
 

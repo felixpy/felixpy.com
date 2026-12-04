@@ -35,10 +35,19 @@ let sharedLoader: KTX2Loader | null = null;
 let fallbackGltfLoader: KTX2Loader | null = null;
 let initializedRenderer: T.WebGLRenderer | null = null;
 let hardwareCompressedSupported = false;
+let configuredWorkerLimit: number | null = null;
 
 function ktx2WorkerLimit(): number {
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
   return Math.min(8, Math.max(2, cores - 2));
+}
+
+function resolveWorkerLimit(override?: number): number {
+  const candidate = override ?? configuredWorkerLimit;
+  if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 1) {
+    return Math.floor(candidate);
+  }
+  return ktx2WorkerLimit();
 }
 
 function isDisabledByQuery(): boolean {
@@ -82,8 +91,16 @@ export function ktx2UrlFor(url: string): string | null {
  * `basis_transcoder.js` and `basis_transcoder.wasm` through the content-hashed
  * production manifest and optional R2 `VITE_ASSET_BASE_URL` origin seamlessly.
  */
-export function initStudioKtx2(renderer: T.WebGLRenderer): boolean {
-  if (initializedRenderer === renderer && sharedLoader) {
+export function initStudioKtx2(
+  renderer: T.WebGLRenderer,
+  options?: { workerLimit?: number },
+): boolean {
+  const workerLimit = resolveWorkerLimit(options?.workerLimit);
+  if (
+    initializedRenderer === renderer &&
+    sharedLoader &&
+    (options?.workerLimit === undefined || configuredWorkerLimit === workerLimit)
+  ) {
     return hardwareCompressedSupported;
   }
 
@@ -97,6 +114,7 @@ export function initStudioKtx2(renderer: T.WebGLRenderer): boolean {
   }
 
   initializedRenderer = renderer;
+  configuredWorkerLimit = options?.workerLimit !== undefined ? workerLimit : null;
   if (isDisabledByQuery() || !hasHardwareCompression(renderer)) {
     hardwareCompressedSupported = false;
     return false;
@@ -104,7 +122,7 @@ export function initStudioKtx2(renderer: T.WebGLRenderer): boolean {
 
   const loader = new KTX2Loader(defaultStudioLoadingManager);
   loader.setTranscoderPath('/media/basis/');
-  loader.setWorkerLimit(ktx2WorkerLimit());
+  loader.setWorkerLimit(workerLimit);
   loader.detectSupport(renderer);
 
   sharedLoader = loader;
@@ -137,7 +155,7 @@ export function getOrCreateGltfKtx2Loader(): KTX2Loader | null {
   if (!fallbackGltfLoader) {
     const loader = new KTX2Loader(defaultStudioLoadingManager);
     loader.setTranscoderPath('/media/basis/');
-    loader.setWorkerLimit(ktx2WorkerLimit());
+    loader.setWorkerLimit(resolveWorkerLimit());
     loader.detectSupport({
       extensions: { has: () => false, get: () => null },
     } as unknown as T.WebGLRenderer);
@@ -157,6 +175,7 @@ export function disposeStudioKtx2(): void {
   }
   initializedRenderer = null;
   hardwareCompressedSupported = false;
+  configuredWorkerLimit = null;
 }
 
 function applyOptions(
