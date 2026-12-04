@@ -7,18 +7,22 @@ import { preloadZoneArchives } from './display-model';
 import { initStudioKtx2 } from './ktx2-loader';
 import type { Environment } from '../app/environment';
 import { ceilingLightLevel, type HomeLightId } from '../app/home-lights';
+import type { StudioPlatformProfile } from '../app/studio-platform';
 import PhoneHome from '../app/ui/PhoneHome';
 import { local } from '../app/locale';
 import {
   arcball,
   benchEye,
+  computeScreenDistance,
   eye,
   frameGearWall,
   gearEye,
+  resolveEffectiveFov,
   roomFov,
   viewFov,
   windowEye,
 } from './camera';
+import { createStudioInputController, type StudioInputController } from './input-controller';
 import { display } from './hardware';
 import { phoneDisplay } from './development-phone';
 import { Finish, type FirstPicture } from './Finish';
@@ -77,6 +81,10 @@ const drawerFov = 46;
 const returnDuration = 430;
 
 type Props = {
+  platform: StudioPlatformProfile;
+  paused?: boolean;
+  onContextLost?: () => void;
+  onComputerReady?: () => void;
   initialLowScale: number;
   computerLocked: boolean;
   roomVisible: boolean;
@@ -107,7 +115,6 @@ type Inspection = {
   bounds: T.Box3;
   boundsRevision: number;
 };
-const lookKeys = new Set(['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
 
 type PreparedReflection = {
   renderer: T.WebGLRenderer;
@@ -203,7 +210,7 @@ function CameraRig(
   }
   const zoom = useRef({ room: roomFov, bench: viewFov });
   const station = useRef<Station>('room');
-  const turning = useRef(new Set<string>());
+  const inputRef = useRef<StudioInputController | null>(null);
   const windowView = useRef({ yaw: windowEye.yaw, pitch: windowEye.pitch, fov: roomFov });
   const windowFocus = useRef(false);
   const windowTravel = useRef<{
@@ -227,6 +234,8 @@ function CameraRig(
   const mode = useRef<Mode>('room');
   const returnViews = useRef(new Map<Mode, Pose & { fov: number }>());
   const focused = useRef(false);
+  const computerReadyFired = useRef(false);
+  const lastAspect = useRef(0);
   const inspection = useRef<Inspection | null>(null);
   function enclosingMode(): Mode {
     if (cabinetFocus.current) return 'case';
@@ -234,14 +243,10 @@ function CameraRig(
     if (windowFocus.current) return 'window';
     return wallFocus.current?.type ?? station.current;
   }
-  const pointer = useRef<{
-    target: Target | undefined;
-    x: number;
-    y: number;
-    moved: boolean;
-    ball: T.Vector3;
-    orientation: T.Quaternion;
-  } | null>(null);
+  const inspectDrag = useRef({
+    ball: new T.Vector3(),
+    orientation: new T.Quaternion(),
+  });
   const hover = useRef<Target | undefined>(undefined);
   const lastWheelAt = useRef(0);
   const animationStart = useRef(0);
@@ -305,6 +310,7 @@ function CameraRig(
       if (document.activeElement instanceof HTMLElement && panel.contains(document.activeElement))
         document.activeElement.blur();
     }
+    computerReadyFired.current = false;
     if (
       next !== 'returning' &&
       !isStation(next) &&
@@ -314,7 +320,7 @@ function CameraRig(
     ) {
       returnViews.current.set(from, { ...savedPose(camera), fov: camera.fov });
     }
-    turning.current.clear();
+    inputRef.current?.clearTurning();
     hover.current = undefined;
     hoverPickerRef.current?.cancelHover();
     mode.current = next;
@@ -367,15 +373,18 @@ function CameraRig(
   function finishReturn() {
     const destination = enclosingMode();
     if (live.current.environment.reducedMotion) {
+      const adaptivePortrait = live.current.platform.interaction.adaptivePortraitFov;
       const view = returnViews.current.get(destination);
       if (view) {
         camera.position.copy(view.position);
         camera.quaternion.copy(view.quaternion);
-        camera.fov = view.fov;
+        camera.fov = isStation(destination)
+          ? resolveEffectiveFov(zoom.current[destination], camera.aspect, adaptivePortrait)
+          : view.fov;
       } else if (destination === 'room') {
         camera.position.set(eye.x, eye.y, eye.defaultZ);
         camera.rotation.set(looks.current.room.pitch, looks.current.room.yaw, 0, 'YXZ');
-        camera.fov = zoom.current.room;
+        camera.fov = resolveEffectiveFov(zoom.current.room, camera.aspect, adaptivePortrait);
       }
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld(true);
@@ -437,7 +446,6 @@ function CameraRig(
     camera.position.set(eye.x, eye.y, eye.defaultZ);
     camera.rotation.set(looks.current.room.pitch, looks.current.room.yaw, 0, 'YXZ');
     camera.updateMatrixWorld(true);
-    let pointerAim: { x: number; y: number } | undefined;
     let hoverPreloadTimer: number | undefined;
     const clearHoverPreload = () => {
       if (hoverPreloadTimer !== undefined) {
@@ -445,7 +453,7 @@ function CameraRig(
         hoverPreloadTimer = undefined;
       }
     };
-    const heroLru = createHeroLru(5);
+    const heroLru = createHeroLru(live.current.platform.rendering.heroLruCapacity);
     heroLruRef.current = heroLru;
     const hoverPicker = createHoverPicker({
       element,
@@ -459,9 +467,10 @@ function CameraRig(
         hardwareId: caseView.current.hardwareId,
         held: inspection.current?.target.object,
         skipHover:
+          !live.current.platform.interaction.enableHoverPick ||
           !canPick(mode.current) ||
-          (mode.current !== 'map' && pointer.current !== null) ||
-          turning.current.size > 0 ||
+          (mode.current !== 'map' && (inputRef.current?.isPointerActive() ?? false)) ||
+          (inputRef.current?.turning.size ?? 0) > 0 ||
           windowTravel.current !== null,
       }),
       onHoverResult(target, point) {
@@ -476,7 +485,7 @@ function CameraRig(
           }
           return;
         }
-        if (!canPick(mode.current) || pointer.current) return;
+        if (!canPick(mode.current) || inputRef.current?.isPointerActive()) return;
         if (target || target !== hover.current) {
           hover.current = target;
           clearHoverPreload();
@@ -573,7 +582,9 @@ function CameraRig(
       if (!authoringMode.current && !disableRoomLod.current) roomMeshes.current?.select(true);
       const rearPromise = model.prepareRear();
       const fixturePromise = model.preloadFixtureReflections();
-      const windowScenesPromise = model.preloadWindowScenes(renderer, false);
+      const windowScenesPromise = live.current.platform.rendering.preloadAllWindowCities
+        ? model.preloadWindowScenes(renderer, false)
+        : Promise.resolve();
       void Promise.allSettled([
         props.frontReady(),
         rearPromise,
@@ -698,7 +709,7 @@ function CameraRig(
           .catch(() => {});
       }
       hover.current = undefined;
-      pointer.current = null;
+      inputRef.current?.clearPointer();
       live.current.onHint('');
       setMode(next);
     }
@@ -738,10 +749,20 @@ function CameraRig(
       }
       if (opensStudioView(target) && mode.current !== 'room') leaveFocusedView(target);
       if (target.type === 'window' || target.type === 'remote') {
-        void model.preloadWindowScenes(renderer, true);
+        if (live.current.platform.rendering.preloadAllWindowCities) {
+          void model.preloadWindowScenes(renderer, true);
+        }
         void reflectionMap.preload(live.current.environment.quality);
         if (!atWindow(mode.current)) {
-          windowView.current = { yaw: windowEye.yaw, pitch: windowEye.pitch, fov: camera.fov };
+          windowView.current = {
+            yaw: windowEye.yaw,
+            pitch: windowEye.pitch,
+            fov: live.current.platform.interaction.adaptivePortraitFov
+              ? isStation(mode.current)
+                ? zoom.current[mode.current]
+                : roomFov
+              : camera.fov,
+          };
           walkTo(windowEye.x, windowEye.y, windowEye.z);
         }
         if (target.type === 'window') {
@@ -815,14 +836,27 @@ function CameraRig(
         };
         setMode(target.type);
         if (live.current.environment.reducedMotion) {
+          const adaptivePortrait = live.current.platform.interaction.adaptivePortraitFov;
+          const wallEffectiveFov = resolveEffectiveFov(
+            wallFocus.current.fov,
+            camera.aspect,
+            adaptivePortrait,
+          );
           if (target.type === 'gear') {
-            frameGearWall(target.object, camera.aspect, camera.position);
+            frameGearWall(target.object, camera.aspect, camera.position, wallEffectiveFov);
             camera.rotation.set(gearEye.pitch, gearEye.yaw, 0, 'YXZ');
           } else {
-            const pitch = frameWallSurface(wallFocus.current, camera.aspect, camera.position);
+            const wallBaseFov = resolveEffectiveFov(viewFov, camera.aspect, adaptivePortrait);
+            const pitch = frameWallSurface(
+              wallFocus.current,
+              camera.aspect,
+              camera.position,
+              wallBaseFov,
+              wallEffectiveFov,
+            );
             camera.rotation.set(pitch, 0, 0, 'YXZ');
           }
-          camera.fov = wallFocus.current.fov;
+          camera.fov = wallEffectiveFov;
           camera.updateProjectionMatrix();
           camera.updateMatrixWorld(true);
         }
@@ -845,7 +879,11 @@ function CameraRig(
         };
         setMode('case');
         if (live.current.environment.reducedMotion) {
-          camera.fov = frameHardware(caseView.current, camera.position, camera.rotation);
+          camera.fov = resolveEffectiveFov(
+            frameHardware(caseView.current, camera.position, camera.rotation),
+            camera.aspect,
+            live.current.platform.interaction.adaptivePortraitFov,
+          );
           camera.updateProjectionMatrix();
           camera.updateMatrixWorld(true);
         }
@@ -888,7 +926,7 @@ function CameraRig(
     function closeDrawer() {
       model.setDrawer(-1, live.current.environment.reducedMotion);
       drawerFocus.current = null;
-      pointer.current = null;
+      inputRef.current?.clearPointer();
       returnToView();
       live.current.onHint('');
     }
@@ -912,7 +950,7 @@ function CameraRig(
             else walkTo(eye.x, eye.y, eye.defaultZ);
           }
         }
-        pointer.current = null;
+        inputRef.current?.clearPointer();
         returnToView();
         live.current.onHint('');
       }
@@ -920,248 +958,150 @@ function CameraRig(
     }
 
     const computer = model.targets.find((target) => target.id === 'computer');
-    let measuredFirstTurn = false;
     live.current.controls.current = {
       open: () => open(computer),
       exit,
     };
 
-    function move(event: PointerEvent) {
-      if (!userEngaged) {
-        userEngaged = true;
-        maybeStartDeskHeroPreload();
-      }
-      pointerAim = { x: event.clientX, y: event.clientY };
-      if (mode.current === 'map') {
-        hoverPicker.scheduleHover(event.clientX, event.clientY);
-        if (
-          pointer.current &&
-          Math.hypot(event.clientX - pointer.current.x, event.clientY - pointer.current.y) >= 5
-        )
-          pointer.current.moved = true;
-        return;
-      }
-      if (!canPick(mode.current)) return;
-      const drag = pointer.current;
-      if (!drag) {
-        hoverPicker.scheduleHover(event.clientX, event.clientY);
-        return;
-      }
-      hoverPicker.cancelHover();
-      const dx = event.clientX - drag.x,
-        dy = event.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
-      if (!drag.moved && isStation(mode.current)) void model.prepareRear();
-      drag.moved = true;
-      if (canLookAround(mode.current)) {
-        if (live.current.roomVisible) live.current.firstFrame.prioritizeInput();
-        turnView(mode.current, -dx * 0.0035, -dy * 0.0028);
-        if (!measuredFirstTurn && live.current.roomVisible) {
-          measuredFirstTurn = true;
-          performance.mark('studio-input-accepted', { detail: { eventTime: event.timeStamp } });
-        }
-        drag.x = event.clientX;
-        drag.y = event.clientY;
-        element.style.cursor = 'grabbing';
-        live.current.onHover('');
-      } else if (mode.current === 'bookshelf' && wallFocus.current) {
-        const wall = wallFocus.current;
-        const distance = camera.position.z - wall.center.z;
-        const visibleHeight = 2 * distance * Math.tan(T.MathUtils.degToRad(wall.fov / 2));
-        wall.panY += (dy * visibleHeight) / element.clientHeight;
-        drag.y = event.clientY;
-        drag.x = event.clientX;
-        element.style.cursor = 'grabbing';
-      } else if (mode.current === 'inspect' && inspection.current) {
-        const rect = element.getBoundingClientRect();
-        const next = arcball(
-          event.clientX,
-          event.clientY,
-          rect,
-          Math.min(rect.width, rect.height) * 0.28,
-        );
-        inspection.current.rotation.setFromUnitVectors(drag.ball, next).multiply(drag.orientation);
-        applyReducedInspection();
-      } else if (mode.current === 'case') {
-        const look = caseView.current;
-        look.azimuth = T.MathUtils.clamp(
-          look.azimuth + dx * 0.003,
-          look.orbit.azimuth[1],
-          look.orbit.azimuth[2],
-        );
-        look.elevation = T.MathUtils.clamp(
-          look.elevation + dy * 0.002,
-          look.orbit.elevation[1],
-          look.orbit.elevation[2],
-        );
-        drag.x = event.clientX;
-        drag.y = event.clientY;
-        element.style.cursor = 'grabbing';
-      } else if (atWindow(mode.current) && drag.target?.type !== 'key') {
-        const look = windowView.current;
-        const gain = 1.4 / Math.max(1, element.clientHeight);
-        look.yaw = T.MathUtils.clamp(
-          look.yaw - dx * gain,
-          windowEye.yaw - 0.46,
-          windowEye.yaw + 0.46,
-        );
-        look.pitch = T.MathUtils.clamp(
-          look.pitch - dy * gain,
-          windowEye.pitch - 0.29,
-          windowEye.pitch + 0.28,
-        );
-        drag.x = event.clientX;
-        drag.y = event.clientY;
-        element.style.cursor = 'grabbing';
-      }
-    }
-    function down(event: PointerEvent) {
-      if (event.button !== 0 || !canPick(mode.current)) return;
-      if (!userEngaged) {
-        userEngaged = true;
-        maybeStartDeskHeroPreload();
-      }
-      if (live.current.roomVisible) live.current.firstFrame.prioritizeInput();
-      hoverPicker.cancelHover();
-      openSequence.current++;
-      const rect = element.getBoundingClientRect();
-      const picked = canPick(mode.current) ? pick(event.clientX, event.clientY) : undefined;
-      if (picked && !authoringMode.current) model.preloadHero(picked.id);
-      pointer.current = {
-        target: picked,
-        x: event.clientX,
-        y: event.clientY,
-        moved: false,
-        ball: arcball(event.clientX, event.clientY, rect, Math.min(rect.width, rect.height) * 0.28),
-        orientation: inspection.current?.rotation.clone() ?? new T.Quaternion(),
-      };
-      element.setPointerCapture(event.pointerId);
-    }
-    function up(event: PointerEvent) {
-      const drag = pointer.current;
-      pointer.current = null;
-      if (element.hasPointerCapture(event.pointerId))
-        element.releasePointerCapture(event.pointerId);
-      if (!drag?.moved && drag?.target && drag.target === pick(event.clientX, event.clientY))
-        open(drag.target);
-      element.style.cursor = ['room', 'bench', 'gear', 'bookshelf', 'inspect', 'case'].includes(
-        mode.current,
-      )
-        ? 'grab'
-        : '';
-    }
-    function cancel() {
-      hoverPicker.cancelHover();
-      pointer.current = null;
-      live.current.firstFrame.cancelInputPriority();
-      element.style.cursor = '';
-    }
-    function leave() {
-      hoverPicker.cancelHover();
-      pointerAim = undefined;
-      if (!pointer.current) {
-        hover.current = undefined;
-        if (canPick(mode.current)) live.current.onHover('');
-      }
-    }
-    function reset() {
-      if (mode.current === 'inspect' && inspection.current) {
-        inspection.current.rotation.copy(inspection.current.initial);
-        applyReducedInspection();
-      }
-      if (mode.current === 'case')
-        Object.assign(caseView.current, initialOrbit(caseView.current.orbit));
-    }
-    function wheel(event: WheelEvent) {
-      event.preventDefault();
-      lastWheelAt.current = performance.now();
-      const delta = event.deltaY * (event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? 300 : 1);
-      if (mode.current === 'inspect' && inspection.current) {
-        inspection.current.distance = T.MathUtils.clamp(
-          inspection.current.distance + delta * 0.001,
-          0.82,
-          1.5,
-        );
-        applyReducedInspection();
-      }
-      if (mode.current === 'case') {
-        const look = caseView.current;
-        look.distance = T.MathUtils.clamp(
-          look.distance + delta * 0.0009,
-          look.orbit.distance[1],
-          look.orbit.distance[2],
-        );
-      }
-      const current = mode.current;
-      if (isStation(current))
-        zoom.current[current] = T.MathUtils.clamp(zoom.current[current] + delta * 0.03, 32, 64);
-      const wall = wallFocus.current;
-      if (wall && isWallView(current)) {
-        wall.fov = T.MathUtils.clamp(
-          wall.fov + delta * 0.03,
-          wall.type === 'bookshelf' ? 13 : 28,
-          64,
-        );
-      }
-    }
-    function keyboard(event: KeyboardEvent) {
-      if (
-        lookKeys.has(event.code) ||
-        (event.key === 'Escape' && (event.defaultPrevented || event.repeat))
-      )
-        openSequence.current++;
-      if (
-        !event.defaultPrevented &&
-        canLookAround(mode.current) &&
-        lookKeys.has(event.code) &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !(
-          event.target instanceof HTMLElement &&
-          event.target.closest('input, textarea, select, [contenteditable=true]')
-        )
-      ) {
-        event.preventDefault();
-        if (!event.repeat && (event.code === 'ArrowLeft' || event.code === 'ArrowRight'))
+    const inputController = createStudioInputController({
+      element,
+      enableHoverPick: live.current.platform.interaction.enableHoverPick,
+      enablePinchZoom: live.current.platform.interaction.enablePinchZoom,
+      callbacks: {
+        getMode: () => mode.current,
+        isRoomVisible: () => live.current.roomVisible,
+        pick,
+        scheduleHover: (x, y) => hoverPicker.scheduleHover(x, y),
+        cancelHover: () => hoverPicker.cancelHover(),
+        clearHover: (modeAware = false) => {
+          hover.current = undefined;
+          if (!modeAware || canPick(mode.current)) live.current.onHover('');
+        },
+        onEngaged: () => {
+          if (!userEngaged) {
+            userEngaged = true;
+            maybeStartDeskHeroPreload();
+          }
+        },
+        onPrioritizeInput: () => live.current.firstFrame.prioritizeInput(),
+        onCancelInputPriority: () => live.current.firstFrame.cancelInputPriority(),
+        onOpenSequenceBump: () => {
+          openSequence.current++;
+        },
+        onPreloadTarget: (target) => {
+          if (!authoringMode.current) model.preloadHero(target.id);
+        },
+        onPrepareRear: () => {
           void model.prepareRear();
-        turning.current.add(event.code);
-        hover.current = undefined;
-        hoverPicker.cancelHover();
-        live.current.onHover('');
-        return;
-      }
-      if (event.defaultPrevented || event.repeat) return;
-      if (event.key === 'Escape' && exit()) {
-        event.preventDefault();
-        return;
-      }
-      if (event.code === 'KeyE' && mode.current !== 'computer' && canPick(mode.current)) {
-        const rect = element.getBoundingClientRect();
-        const target = pick(
-          pointerAim?.x ?? rect.x + rect.width / 2,
-          pointerAim?.y ?? rect.y + rect.height / 2,
-        );
-        if (target) {
-          event.preventDefault();
-          open(target);
-        }
-      }
-    }
-    const releaseKey = (event: KeyboardEvent) => {
-      turning.current.delete(event.code);
-    };
-    const releaseMovement = () => turning.current.clear();
-    element.addEventListener('pointermove', move);
-    element.addEventListener('pointerdown', down);
-    element.addEventListener('pointerup', up);
-    element.addEventListener('pointercancel', cancel);
-    element.addEventListener('pointerleave', leave);
-    element.addEventListener('dblclick', reset);
-    element.addEventListener('wheel', wheel, { passive: false });
-    window.addEventListener('keydown', keyboard);
-    window.addEventListener('keyup', releaseKey);
-    window.addEventListener('blur', releaseMovement);
+        },
+        onOpen: (target) => open(target),
+        onExit: exit,
+        onResetView: () => {
+          if (mode.current === 'inspect' && inspection.current) {
+            inspection.current.rotation.copy(inspection.current.initial);
+            applyReducedInspection();
+          }
+          if (mode.current === 'case') {
+            Object.assign(caseView.current, initialOrbit(caseView.current.orbit));
+          }
+        },
+        onFirstTurn: (eventTime) => {
+          performance.mark('studio-input-accepted', { detail: { eventTime } });
+        },
+        onLookAround: (area, dx, dy) => {
+          turnView(area, -dx * 0.0035, -dy * 0.0028);
+        },
+        onBookshelfPan: (dy, clientHeight) => {
+          const wall = wallFocus.current;
+          if (!wall || clientHeight <= 0) return;
+          const distance = camera.position.z - wall.center.z;
+          const effectiveFov = resolveEffectiveFov(
+            wall.fov,
+            camera.aspect,
+            live.current.platform.interaction.adaptivePortraitFov,
+          );
+          const visibleHeight = 2 * distance * Math.tan(T.MathUtils.degToRad(effectiveFov / 2));
+          wall.panY += (dy * visibleHeight) / clientHeight;
+        },
+        onInspectStart: (x, y, rect) => {
+          inspectDrag.current.ball.copy(
+            arcball(x, y, rect, Math.min(rect.width, rect.height) * 0.28),
+          );
+          if (inspection.current) {
+            inspectDrag.current.orientation.copy(inspection.current.rotation);
+          } else {
+            inspectDrag.current.orientation.identity();
+          }
+        },
+        onInspectDrag: (x, y, rect) => {
+          if (!inspection.current) return;
+          const next = arcball(x, y, rect, Math.min(rect.width, rect.height) * 0.28);
+          inspection.current.rotation
+            .setFromUnitVectors(inspectDrag.current.ball, next)
+            .multiply(inspectDrag.current.orientation);
+          applyReducedInspection();
+        },
+        onCaseOrbit: (dx, dy) => {
+          const look = caseView.current;
+          look.azimuth = T.MathUtils.clamp(
+            look.azimuth + dx * 0.003,
+            look.orbit.azimuth[1],
+            look.orbit.azimuth[2],
+          );
+          look.elevation = T.MathUtils.clamp(
+            look.elevation + dy * 0.002,
+            look.orbit.elevation[1],
+            look.orbit.elevation[2],
+          );
+        },
+        onWindowPan: (dx, dy, clientHeight) => {
+          const look = windowView.current;
+          const gain = 1.4 / Math.max(1, clientHeight);
+          look.yaw = T.MathUtils.clamp(
+            look.yaw - dx * gain,
+            windowEye.yaw - 0.46,
+            windowEye.yaw + 0.46,
+          );
+          look.pitch = T.MathUtils.clamp(
+            look.pitch - dy * gain,
+            windowEye.pitch - 0.29,
+            windowEye.pitch + 0.28,
+          );
+        },
+        onZoom: (delta) => {
+          lastWheelAt.current = performance.now();
+          if (mode.current === 'inspect' && inspection.current) {
+            inspection.current.distance = T.MathUtils.clamp(
+              inspection.current.distance + delta * 0.001,
+              0.82,
+              1.5,
+            );
+            applyReducedInspection();
+          }
+          if (mode.current === 'case') {
+            const look = caseView.current;
+            look.distance = T.MathUtils.clamp(
+              look.distance + delta * 0.0009,
+              look.orbit.distance[1],
+              look.orbit.distance[2],
+            );
+          }
+          const current = mode.current;
+          if (isStation(current)) {
+            zoom.current[current] = T.MathUtils.clamp(zoom.current[current] + delta * 0.03, 32, 64);
+          }
+          const wall = wallFocus.current;
+          if (wall && isWallView(current)) {
+            wall.fov = T.MathUtils.clamp(
+              wall.fov + delta * 0.03,
+              wall.type === 'bookshelf' ? 13 : 28,
+              64,
+            );
+          }
+        },
+      },
+    });
+    inputRef.current = inputController;
     if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('review')) {
       window.__studioReview = createStudioReview({
         model,
@@ -1175,16 +1115,8 @@ function CameraRig(
     return () => {
       if (import.meta.env.DEV) delete window.__studioReview;
       live.current.controls.current = null;
-      element.removeEventListener('pointermove', move);
-      element.removeEventListener('pointerdown', down);
-      element.removeEventListener('pointerup', up);
-      element.removeEventListener('pointercancel', cancel);
-      element.removeEventListener('pointerleave', leave);
-      element.removeEventListener('dblclick', reset);
-      element.removeEventListener('wheel', wheel);
-      window.removeEventListener('keydown', keyboard);
-      window.removeEventListener('keyup', releaseKey);
-      window.removeEventListener('blur', releaseMovement);
+      inputController.dispose();
+      inputRef.current = null;
       reflectionMap.dispose();
       clearHoverPreload();
       if (deskHeroTimer !== undefined) window.clearTimeout(deskHeroTimer);
@@ -1307,7 +1239,9 @@ function CameraRig(
     let cancelled = false;
     const warmHiResWindow = () => {
       if (cancelled) return;
-      void model.preloadWindowScenes(gl as T.WebGLRenderer, true);
+      if (live.current.platform.rendering.preloadAllWindowCities) {
+        void model.preloadWindowScenes(gl as T.WebGLRenderer, true);
+      }
       void reflections.current?.preload(live.current.environment.quality);
     };
     if (typeof window.requestIdleCallback === 'function') {
@@ -1329,6 +1263,7 @@ function CameraRig(
   }, [props.environment.quality, props.environment.night, props.environment.weather]);
 
   useFrame(({ clock, size }, elapsed) => {
+    if (live.current.paused) return;
     const delta = Math.min(elapsed, 0.05);
     const { environment: env, screen } = live.current;
     const load = loading.current;
@@ -1380,8 +1315,8 @@ function CameraRig(
     }
     const current = mode.current;
     props.interacting.current =
-      Boolean(pointer.current?.moved) ||
-      turning.current.size > 0 ||
+      (inputRef.current?.isDragging() ?? false) ||
+      (inputRef.current?.turning.size ?? 0) > 0 ||
       performance.now() - lastWheelAt.current < 160;
     if (model.mountedDetails.length) {
       let visibleArrival = false;
@@ -1432,12 +1367,14 @@ function CameraRig(
       reflectionLevel,
       ease,
     );
-    const fov = (viewFov * Math.PI) / 180;
-    const aspect = size.width / size.height;
+    const aspect = size.height > 0 ? size.width / size.height : 1;
+    const adaptivePortrait = live.current.platform.interaction.adaptivePortraitFov;
+    const computerFov = resolveEffectiveFov(viewFov, aspect, adaptivePortrait);
+    const computerFovRad = T.MathUtils.degToRad(computerFov);
     const atBench = station.current === 'bench';
     const look = looks.current[station.current];
-    if (canLookAround(current) && turning.current.size) {
-      const keys = turning.current;
+    const keys = inputRef.current?.turning;
+    if (canLookAround(current) && keys && keys.size) {
       const yawDelta = Number(keys.has('ArrowLeft')) - Number(keys.has('ArrowRight'));
       const pitchDelta = Number(keys.has('ArrowUp')) - Number(keys.has('ArrowDown'));
       turnView(current, yawDelta * delta * 1.65, pitchDelta * delta * 1.3);
@@ -1445,10 +1382,7 @@ function CameraRig(
     let { yaw, pitch } = look;
     if (atBench) cached.position.set(benchEye.x, benchEye.y, benchEye.z);
     else cached.position.set(eye.x, eye.y, eye.defaultZ);
-    const screenScale = 0.895;
-    const screenDistance =
-      Math.max(display.outerHeight, display.outerWidth / aspect) /
-      (screenScale * 2 * Math.tan(fov / 2));
+    const screenDistance = computeScreenDistance(aspect, computerFov);
     const approach = env.reducedMotion
       ? 1
       : T.MathUtils.clamp((performance.now() - animationStart.current) / 835, 0, 1);
@@ -1470,11 +1404,14 @@ function CameraRig(
     }
     const wall = wallFocus.current;
     if (wall?.type === 'gear') {
-      frameGearWall(wall.object, aspect, cached.position);
+      const gearEffectiveFov = resolveEffectiveFov(wall.fov, aspect, adaptivePortrait);
+      frameGearWall(wall.object, aspect, cached.position, gearEffectiveFov);
       yaw = gearEye.yaw + looks.current.gear.yaw;
       pitch = gearEye.pitch + looks.current.gear.pitch;
     } else if (wall) {
-      pitch = frameWallSurface(wall, aspect, cached.position);
+      const wallBaseFov = resolveEffectiveFov(viewFov, aspect, adaptivePortrait);
+      const wallEffectiveFov = resolveEffectiveFov(wall.fov, aspect, adaptivePortrait);
+      pitch = frameWallSurface(wall, aspect, cached.position, wallBaseFov, wallEffectiveFov);
       yaw = 0;
     }
     const lookingOutside = atWindow(current) || (current === 'returning' && windowFocus.current);
@@ -1495,7 +1432,7 @@ function CameraRig(
       yaw = 0;
       pitch = drawerPitch;
     }
-    const targetFov =
+    const baseTargetFov =
       lookingOutside || windowTravel.current
         ? windowView.current.fov
         : drawer
@@ -1504,10 +1441,20 @@ function CameraRig(
             (isStation(current) || (current === 'returning' && !cabinetFocus.current)
               ? zoom.current[station.current]
               : hardwareFov));
-    const fovEase = env.reducedMotion ? 1 : 1 - Math.exp(-elapsed * 10.5);
+    const targetFov =
+      current === 'computer'
+        ? computerFov
+        : resolveEffectiveFov(baseTargetFov, aspect, adaptivePortrait);
+    const aspectChanged = lastAspect.current > 0 && Math.abs(aspect - lastAspect.current) > 0.01;
+    lastAspect.current = aspect;
+    const fovEase =
+      env.reducedMotion ||
+      (adaptivePortrait && aspectChanged && current !== 'computer' && current !== 'returning')
+        ? 1
+        : 1 - Math.exp(-elapsed * 10.5);
     const nextFov =
       current === 'computer'
-        ? T.MathUtils.lerp(computerStart.current.fov, viewFov, lean)
+        ? T.MathUtils.lerp(computerStart.current.fov, computerFov, lean)
         : T.MathUtils.lerp(camera.fov, targetFov, fovEase);
     if (Math.abs(camera.fov - targetFov) > 0.001) {
       camera.fov = Math.abs(nextFov - targetFov) < 0.001 ? targetFov : nextFov;
@@ -1649,8 +1596,10 @@ function CameraRig(
       }
     }
     const heldPhone = current === 'inspect' && moving?.target.id === 'development-phone';
-    const projected = heldPhone ? phonePanel : anchor;
-    const region = heldPhone
+    const projectPhone =
+      heldPhone && live.current.platform.interaction.phoneHomeMode === 'projected';
+    const projected = projectPhone ? phonePanel : heldPhone ? null : anchor;
+    const region = projectPhone
       ? {
           left: -phoneDisplay.width / 2,
           right: phoneDisplay.width / 2,
@@ -1658,7 +1607,9 @@ function CameraRig(
           bottom: -phoneDisplay.height / 2,
           z: phoneDisplay.depth,
         }
-      : link?.region;
+      : heldPhone
+        ? undefined
+        : link?.region;
     if (projected && region && moving) {
       const object = moving.target.object;
       const { left, right, top, bottom, z } = region;
@@ -1682,12 +1633,12 @@ function CameraRig(
         }
         const matrix = screenProjection(
           cached.screenCorners,
-          heldPhone ? phoneDisplay.viewportWidth : 250,
-          heldPhone ? phoneDisplay.viewportHeight : 54,
+          projectPhone ? phoneDisplay.viewportWidth : 250,
+          projectPhone ? phoneDisplay.viewportHeight : 54,
         );
         projected.style.transform = matrix;
         projected.style.visibility = matrix ? 'visible' : 'hidden';
-        if (heldPhone && phonePanel) {
+        if (projectPhone && phonePanel) {
           const firstAppearance = !phonePanel.dataset.visible && matrix;
           phonePanel.dataset.visible = String(Boolean(matrix));
           phonePanel.inert = !matrix;
@@ -1695,16 +1646,22 @@ function CameraRig(
         }
       } else {
         projected.style.visibility = 'hidden';
-        if (heldPhone && phonePanel) {
+        if (projectPhone && phonePanel) {
           phonePanel.dataset.visible = 'false';
           phonePanel.inert = true;
         }
       }
     }
-    if (current === 'computer' && screen.current) {
-      if (approach >= 0.53) {
+    if (current === 'computer') {
+      if (live.current.platform.interaction.computerSurface === 'mobile-profile') {
+        if (approach >= 0.9 && !computerReadyFired.current) {
+          computerReadyFired.current = true;
+          live.current.onComputerReady?.();
+        }
+      } else if (screen.current && approach >= 0.53) {
         const panel = screen.current;
-        const height = (display.height * size.height) / (screenDistance * 2 * Math.tan(fov / 2));
+        const height =
+          (display.height * size.height) / (screenDistance * 2 * Math.tan(computerFovRad / 2));
         const width = (height * display.width) / display.height;
         cached.screenCorners.forEach((point, index) => {
           point
@@ -1721,6 +1678,10 @@ function CameraRig(
         panel.style.transform = screenProjection(cached.screenCorners, width, height);
         panel.style.opacity = String(T.MathUtils.smoothstep(approach, 0.53, 0.98));
         panel.dataset.visible = 'true';
+        if (approach >= 0.9 && !computerReadyFired.current) {
+          computerReadyFired.current = true;
+          live.current.onComputerReady?.();
+        }
         if (approach === 1 && !focused.current) {
           panel.dataset.interactive = 'true';
           const entryButton = panel.querySelector<HTMLButtonElement>(
@@ -1848,9 +1809,23 @@ function StudioRoom({
     };
   });
   const { firstFrame } = startup;
+  const ktx2WorkerLimit = props.platform.rendering.ktx2WorkerLimit;
+  const onContextLostRef = useRef(props.onContextLost);
+  onContextLostRef.current = props.onContextLost;
+
+  useEffect(() => {
+    const canvas = gl.domElement;
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      onContextLostRef.current?.();
+    };
+    canvas.addEventListener('webglcontextlost', handleContextLost);
+    return () => canvas.removeEventListener('webglcontextlost', handleContextLost);
+  }, [gl]);
+
   const [assembly, setAssembly] = useState<Assembly | null>(() => {
     if (startup.sliced || !hasParts('studio')) return null;
-    initStudioKtx2(gl);
+    initStudioKtx2(gl, { workerLimit: ktx2WorkerLimit });
     if (!startup.fullPrewarm) firstFrame.warm(gl);
     const { assets, manager, frontReady } = assemblyLoading();
     performance.mark('studio-room-build-start');
@@ -1867,7 +1842,7 @@ function StudioRoom({
 
   useEffect(() => {
     if (startedSync.current) return;
-    initStudioKtx2(gl);
+    initStudioKtx2(gl, { workerLimit: ktx2WorkerLimit });
     if (!startup.fullPrewarm) firstFrame.warm(gl);
     let cancelled = false;
     if (startup.fullPrewarm) {
@@ -1946,7 +1921,7 @@ function StudioRoom({
       cancelAnimationFrame(frame);
       if (!complete) firstFrame.dispose();
     };
-  }, [firstFrame, gl, startup]);
+  }, [firstFrame, gl, ktx2WorkerLimit, startup]);
 
   useLayoutEffect(() => {
     if (!startup.options.preloadInspection || !assembly) return;
@@ -2008,6 +1983,9 @@ function StudioRoom({
         roomMode={props.mode === 'room'}
         screen={props.screen}
         enabled={props.environment.quality === 'high'}
+        paused={props.paused}
+        idleFpsCap={props.platform.rendering.idleFpsCap}
+        maxDpr={props.platform.rendering.maxDpr}
       />
     </>
   );
@@ -2031,12 +2009,27 @@ export default function StudioView(props: Props) {
   });
   const cssGrade =
     !gradeMode.legacyOutput && !(gradeMode.legacyGtao && props.environment.quality === 'high');
+  const cssFilterEnabled = cssGrade && props.platform.rendering.cssFilterGrade;
+  const maxDpr = props.platform.rendering.maxDpr;
+  const [initialFov] = useState(() => {
+    const aspect =
+      typeof window !== 'undefined' && window.innerHeight > 0
+        ? window.innerWidth / window.innerHeight
+        : 1;
+    return resolveEffectiveFov(roomFov, aspect, props.platform.interaction.adaptivePortraitFov);
+  });
   const detailRevision = useRef(0);
   const interacting = useRef(false);
   const earlyPrewarmReady = useRef(false);
   const assetsReady = useRef(false);
   const forceAllZones = useRef(false);
-  const [lowScale, setLowScale] = useState(props.initialLowScale);
+  const [lowScale, setLowScale] = useState(() =>
+    props.platform.formFactor === 'mobile'
+      ? props.initialLowScale < 1
+        ? props.initialLowScale
+        : Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, maxDpr)
+      : props.initialLowScale,
+  );
   useLayoutEffect(() => {
     if (props.roomVisible) performance.mark('studio-input-ready');
   }, [props.roomVisible]);
@@ -2047,32 +2040,37 @@ export default function StudioView(props: Props) {
     },
     [],
   );
+  const canvasDpr: number | [number, number] =
+    props.environment.quality === 'high'
+      ? [Math.min(1, maxDpr), Math.min(1.5, maxDpr)]
+      : nativeLow
+        ? Math.min(window.devicePixelRatio, maxDpr)
+        : Math.min(lowScale, maxDpr);
   return (
     <>
       <Canvas
         className="studio-canvas"
-        style={cssGrade ? { filter: roomLookFilter(props.environment.roomLook) } : undefined}
-        shadows={props.environment.quality === 'high'}
-        dpr={
-          props.environment.quality === 'high'
-            ? [1, 1.5]
-            : nativeLow
-              ? window.devicePixelRatio
-              : lowScale
+        style={
+          cssFilterEnabled ? { filter: roomLookFilter(props.environment.roomLook) } : undefined
         }
+        shadows={props.environment.quality === 'high' && props.platform.rendering.shadows}
+        dpr={canvasDpr}
         camera={{
-          fov: roomFov,
+          fov: initialFov,
           near: 0.028,
           far: waterfrontFarClip,
           position: [eye.x, eye.y, eye.defaultZ],
         }}
         gl={{
-          antialias: props.environment.quality === 'high',
+          antialias:
+            props.platform.formFactor === 'mobile'
+              ? props.platform.rendering.antialias
+              : props.environment.quality === 'high' && props.platform.rendering.antialias,
           powerPreference: 'high-performance',
           alpha: false,
         }}
         onCreated={({ gl }) => {
-          initStudioKtx2(gl);
+          initStudioKtx2(gl, { workerLimit: props.platform.rendering.ktx2WorkerLimit });
           gl.debug.checkShaderErrors = import.meta.env.DEV;
           gl.toneMapping = T.ACESFilmicToneMapping;
           gl.toneMappingExposure = 1.04;
@@ -2109,6 +2107,8 @@ export default function StudioView(props: Props) {
           panelRef={phonePanel}
           environment={props.environment}
           onToggle={props.onToggleHomeLight}
+          presentation={props.platform.interaction.phoneHomeMode}
+          onClose={() => props.controls.current?.exit()}
         />
       )}
       {props.roomVisible && props.mode !== 'computer' && (
