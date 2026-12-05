@@ -22,16 +22,18 @@ type Props = {
 
 export function FlowWallpaper({
   active,
+  warm = false,
   reducedMotion,
   lowPower,
 }: {
   active: boolean;
+  warm?: boolean;
   reducedMotion: boolean;
   lowPower: boolean;
 }) {
   return (
     <div className="flow-wallpaper" aria-hidden="true">
-      {active && !reducedMotion && (
+      {(active || warm) && !reducedMotion && (
         <Suspense fallback={null}>
           <Aurora
             colorStops={colors}
@@ -45,6 +47,7 @@ export function FlowWallpaper({
             brightness={1.44}
             layers={lowPower ? 2 : 3}
             intro={false}
+            paused={!active}
             dpr={lowPower ? 0.55 : 0.9}
           />
         </Suspense>

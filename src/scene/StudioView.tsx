@@ -697,9 +697,7 @@ function CameraRig(
         reapplyRemaining: reapplyGatedZones,
         onZoneWarmed(zone: PrewarmZoneSweep) {
           if (surfaceAbort.signal.aborted || zone === 'west-window') return;
-          if (gatedZones.size === 0 || model.zoneCuller.isZoneVisible(zone)) {
-            shadowWarmup.current = Math.max(shadowWarmup.current, 1);
-          }
+          shadowWarmup.current = Math.max(shadowWarmup.current, 1);
         },
       };
     }
@@ -1045,6 +1043,7 @@ function CameraRig(
     function moveToStation(next: Station) {
       station.current = next;
       if (next === 'bench') {
+        shadowWarmup.current = Math.max(shadowWarmup.current, 2);
         props.prewarmScheduler.current?.boost('bench');
         void model.prepareRear('bench');
         looks.current.bench = { yaw: benchEye.yaw, pitch: benchEye.pitch };
@@ -1058,6 +1057,7 @@ function CameraRig(
               model.zoneCuller.refreshBounds();
               reapplyGatedZones();
               hoverPicker.invalidate();
+              shadowWarmup.current = Math.max(shadowWarmup.current, 2);
               props.detailRevision.current++;
             }
           })
@@ -2210,7 +2210,7 @@ function CameraRig(
       live.current.musicLevels(),
       current === 'case' ? caseView.current.hardwareId : inspection.current?.target.id,
       live.current.musicPlaying,
-      current === 'bench' || (atBench && current === 'inspect'),
+      current === 'bench' || (atBench && (current === 'inspect' || current === 'returning')),
       camera,
       props.nativeLow,
       lookingOutside,

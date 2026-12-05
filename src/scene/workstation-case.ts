@@ -165,6 +165,22 @@ export function workstationCase(
   cardBounce.name = 'Astral edge lighting on the PSU shroud';
   cardBounce.position.set(-0.087, -0.061, -0.11);
   // Micro bounce PointLights replaced by emissive RGB guides + caseReflections (keeps NUM_POINT_LIGHTS lean)
+  assembly.updateWorldMatrix(true, true);
+  const chassisBounds = new T.Box3().setFromObject(unit);
+  const pickSize = chassisBounds.getSize(new T.Vector3());
+  const pickCenter = assembly.worldToLocal(chassisBounds.getCenter(new T.Vector3()));
+  const pickProxy = new T.Mesh(
+    new T.BoxGeometry(pickSize.x, pickSize.y, pickSize.z),
+    new T.MeshBasicMaterial({ visible: false }),
+  );
+  pickProxy.name = 'GR701 picking proxy';
+  pickProxy.position.copy(pickCenter);
+  pickProxy.castShadow = false;
+  pickProxy.receiveShadow = false;
+  pickProxy.userData.studioNoBatch = true;
+  pickProxy.userData.studioPickHelper = true;
+  assembly.add(pickProxy);
+  assembly.userData.studioPickProxy = pickProxy;
   return {
     unit: assembly,
     showPower,
