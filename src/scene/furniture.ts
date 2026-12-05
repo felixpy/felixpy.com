@@ -77,7 +77,9 @@ export function architecture(root: T.Group, p: Palette, coastalPrint: T.Texture)
   plaster([0.17, wallTop, south - north + 0.08], [east + 0.085, wallTop / 2, z]);
   const ceilingPaint = p.wall.clone();
   ceilingPaint.color.set('#f0ece4');
-  ceilingPaint.normalScale.set(0.46, 0.46);
+  ceilingPaint.roughness = 0.95;
+  ceilingPaint.normalScale.set(0.24, 0.24);
+  ceilingPaint.envMapIntensity = 0.68;
   plaster([east - west + 0.32, 0.18, south - north + 0.32], [x, ceiling + 0.09, z], ceilingPaint);
   box(root, [east - west, 0.14, south - north], [x, -0.07, z], p.woodDark);
   parquet(root, p, roomSize);
