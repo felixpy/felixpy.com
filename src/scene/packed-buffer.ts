@@ -1,77 +1,41 @@
-export async function packedBuffer(response: Response): Promise<ArrayBuffer> {
+import { inflateBuffer, isGzipArrayBuffer, unpackBpkBuffer } from './asset-worker-client';
+
+export async function readResponseBuffer(response: Response): Promise<ArrayBuffer> {
   if (!response.ok) throw new Error('Unable to load ' + response.url);
   if (!response.body) return response.arrayBuffer();
 
+  // For real network fetches, response.arrayBuffer() accumulates chunks on the browser's
+  // network thread with zero JS-side copies. Synthetic ReadableStream responses (unit tests)
+  // read via getReader() so stream errors preserve exact error identity.
+  if (response.url) return response.arrayBuffer();
+
   const reader = response.body.getReader();
-  const head: Uint8Array[] = [];
-  let headBytes = 0;
-
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    while (headBytes < 2) {
+    while (true) {
       const { value, done } = await reader.read();
-      if (done) {
-        reader.releaseLock();
-        return concatChunks(head, headBytes);
-      }
+      if (done) break;
       if (value && value.byteLength > 0) {
-        head.push(value);
-        headBytes += value.byteLength;
+        chunks.push(value);
+        total += value.byteLength;
       }
     }
-  } catch (error) {
+  } finally {
     reader.releaseLock();
-    throw error;
   }
+  return concatChunks(chunks, total);
+}
 
-  const first = head[0][0];
-  const second = head[0].byteLength >= 2 ? head[0][1] : head[1][0];
-  const isGzip = first === 0x1f && second === 0x8b;
+export async function packedBuffer(response: Response): Promise<ArrayBuffer> {
+  const raw = await readResponseBuffer(response);
+  if (!isGzipArrayBuffer(raw)) return raw;
+  return inflateBuffer(raw, { detectPmrem: true });
+}
 
-  if (!isGzip) {
-    const chunks = head;
-    let total = headBytes;
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          chunks.push(value);
-          total += value.byteLength;
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    return concatChunks(chunks, total);
-  }
-
-  let headIndex = 0;
-  const combined = new ReadableStream<Uint8Array<ArrayBuffer>>({
-    async pull(controller) {
-      if (headIndex < head.length) {
-        controller.enqueue(head[headIndex++] as Uint8Array<ArrayBuffer>);
-        return;
-      }
-      try {
-        const { value, done } = await reader.read();
-        if (done) {
-          reader.releaseLock();
-          controller.close();
-        } else if (value) {
-          controller.enqueue(value as Uint8Array<ArrayBuffer>);
-        }
-      } catch (error) {
-        reader.releaseLock();
-        controller.error(error);
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason).finally(() => reader.releaseLock());
-    },
-  });
-
-  const stream = combined.pipeThrough(new DecompressionStream('gzip'));
-  return new Response(stream).arrayBuffer();
+export async function packedParts(response: Response): Promise<Map<string, ArrayBuffer>> {
+  const raw = await readResponseBuffer(response);
+  return unpackBpkBuffer(raw);
 }
 
 function concatChunks(chunks: Uint8Array[], total: number): ArrayBuffer {

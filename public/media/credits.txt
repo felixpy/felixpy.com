@@ -90,7 +90,7 @@ All five recordings are licensed under Creative Commons Attribution 4.0 Internat
 https://www.nihilore.com/downtempo
 https://www.nihilore.com/license
 https://creativecommons.org/licenses/by/4.0/
-The complete recordings were gain-adjusted and re-encoded as 128 kbps stereo MP3 for the listening room.
+The complete recordings were gain-adjusted and re-encoded as 112 kbps stereo AAC (.m4a) for the listening room.
 
 Rain on Window Loop — CC0
 https://opengameart.org/content/rain-on-window-loop

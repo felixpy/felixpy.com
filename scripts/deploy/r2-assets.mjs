@@ -20,6 +20,7 @@ const contentTypes = {
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json',
   '.ktx2': 'image/ktx2',
+  '.m4a': 'audio/mp4',
   '.mp3': 'audio/mpeg',
   '.mp4': 'video/mp4',
   '.ogg': 'audio/ogg',
@@ -214,7 +215,7 @@ async function main() {
   }
 
   const assets = await collectAssets(root);
-  const audioIndex = assets.findIndex((asset) => asset.contentType === 'audio/mpeg');
+  const audioIndex = assets.findIndex((asset) => asset.contentType === 'audio/mp4');
   if (audioIndex === -1 || !assets.some((asset) => asset.contentType === 'font/woff2')) {
     throw new Error('The build output is missing the expected media or fonts');
   }

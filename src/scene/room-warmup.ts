@@ -137,6 +137,7 @@ export function roomWarmup(
   let smallMapBatches = 0;
   let bgLinking = false;
   let totalUploadMaps = 0;
+  let totalFrontMaps = 0;
   const bgSignatures = new Set<string>();
   const inflightCompileAll = new Set<Promise<unknown>>();
 
@@ -144,6 +145,7 @@ export function roomWarmup(
     if (
       !object.visible &&
       object.userData.studioZoneCulled !== true &&
+      object.userData.studioZoneGated !== true &&
       object.userData.studioWarmable !== true
     )
       return;
@@ -346,7 +348,7 @@ export function roomWarmup(
     }
   }
 
-  function scan(front?: Frustum) {
+  function scan(front?: Frustum, root: Object3D = scene) {
     const visit = (object: Object3D) => {
       if (!renderable(object)) return;
       const version = Array.isArray(object.material)
@@ -362,8 +364,8 @@ export function roomWarmup(
         collectMaps(object, maps);
       }
     };
-    if (front) scene.traverseVisible(visit);
-    else traverseWarmable(scene, visit);
+    if (front) root.traverseVisible(visit);
+    else traverseWarmable(root, visit);
   }
 
   function residentMap(texture: Texture) {
@@ -551,16 +553,31 @@ export function roomWarmup(
     return false;
   }
 
-  function upload(textures: Set<Texture>, budget: number) {
+  function countReadyTextures(textures: Set<Texture>) {
+    const canCheckResident = !!(gl.properties && (pruneResidentMaps || !isolated));
+    let ready = 0;
+    for (const texture of textures) {
+      if (uploadableMap(texture) && !(canCheckResident && residentMap(texture))) ready++;
+    }
+    return ready;
+  }
+
+  function uploadBudget(textures: Set<Texture>, budget: number, maxCount = Infinity) {
     const until = performance.now() + budget;
     const canCheckResident = !!(gl.properties && (pruneResidentMaps || !isolated));
+    let uploaded = 0;
     for (const texture of textures) {
       textures.delete(texture);
       if (!uploadableMap(texture) || (canCheckResident && residentMap(texture))) continue;
       gl.initTexture(texture);
-      if (performance.now() >= until) break;
+      uploaded++;
+      if (uploaded >= maxCount || performance.now() >= until) break;
     }
-    return textures.size === 0;
+    return { uploaded, done: textures.size === 0 };
+  }
+
+  function upload(textures: Set<Texture>, budget: number) {
+    return uploadBudget(textures, budget).done;
   }
 
   function uploadSmallFrontMaps() {
@@ -857,6 +874,21 @@ export function roomWarmup(
 
   return {
     uploadFront: () => upload(frontMaps, 8),
+    uploadFrontBudget(budgetMs: number, maxCount = Infinity) {
+      if (frontMaps.size > totalFrontMaps) totalFrontMaps = frontMaps.size;
+      const { uploaded, done } = uploadBudget(frontMaps, budgetMs, maxCount);
+      return {
+        done,
+        uploaded,
+        remaining: frontMaps.size,
+        total: Math.max(1, totalFrontMaps),
+      };
+    },
+    enqueueTexture(texture: Texture) {
+      if (disposed || frontMaps.has(texture)) return;
+      if (gl.properties && residentMap(texture)) return;
+      maps.add(texture);
+    },
     uploadAll(budgetMs: number) {
       if (frontMaps.size) {
         for (const texture of frontMaps) maps.add(texture);
@@ -865,6 +897,114 @@ export function roomWarmup(
       if (maps.size > totalUploadMaps) totalUploadMaps = maps.size;
       const done = upload(maps, budgetMs);
       return { done, remaining: maps.size, total: Math.max(1, totalUploadMaps) };
+    },
+    async compileVisible(
+      target: WebGLRenderTarget | null,
+      onProgress?: (ratio: number) => void,
+      options?: {
+        stepSize?: number;
+        excludeZones?: ReadonlySet<string>;
+        includeNonExcludedVisible?: boolean;
+      },
+    ) {
+      scene.updateMatrixWorld();
+      view.setFromProjectionMatrix(
+        projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+      );
+      const excludeZones = options?.excludeZones;
+      const includeNonExcludedVisible = options?.includeNonExcludedVisible ?? false;
+      const compileQueue: Renderable[] = [];
+      const visit = (object: Object3D) => {
+        if (object.userData.studioZoneGated === true) return;
+        if (
+          !object.visible &&
+          !(includeNonExcludedVisible && object.userData.studioZoneCulled === true)
+        ) {
+          return;
+        }
+        if (excludeZones && excludeZones.size > 0) {
+          const zone = object.userData.studioZone as string | undefined;
+          if (zone && excludeZones.has(zone)) return;
+        }
+        if (renderable(object) && object.layers.test(camera.layers)) {
+          const culled =
+            !includeNonExcludedVisible && object.frustumCulled && !view.intersectsObject(object);
+          if (!culled) {
+            const version = Array.isArray(object.material)
+              ? object.material.map(materialVersion).join(',')
+              : materialVersion(object.material);
+            if (seen.get(object) !== version) {
+              seen.set(object, version);
+              collectMaps(object, frontMaps);
+              if (object.parent && !hasPreviewProgram(object, target)) {
+                const signature = compileSignature(object);
+                if (!bgSignatures.has(signature)) {
+                  bgSignatures.add(signature);
+                  compileQueue.push(object);
+                }
+              }
+            }
+          }
+        }
+        const children = object.children;
+        for (let i = 0; i < children.length; i++) visit(children[i]);
+      };
+      visit(scene);
+      const total = compileQueue.length;
+      if (!total) {
+        if (inflightCompileAll.size) await Promise.all([...inflightCompileAll]);
+        if (!disposed) onProgress?.(1);
+        return;
+      }
+      const canAsync =
+        typeof gl.compileAsync === 'function' &&
+        Boolean(gl.extensions?.has('KHR_parallel_shader_compile'));
+      const stepSize = options?.stepSize ?? (canAsync ? 12 : 4);
+      let completed = 0;
+      const batches: Promise<unknown>[] = [];
+      for (let index = 0; index < total; index += stepSize) {
+        if (index > 0 || !canAsync)
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        if (disposed) return;
+        const batch = compileQueue.slice(index, index + stepSize);
+        const revealed: Renderable[] = [];
+        for (const object of batch) {
+          if (!object.visible) {
+            object.visible = true;
+            revealed.push(object);
+          }
+          group.children.push(object);
+        }
+        const previous = gl.getRenderTarget();
+        gl.setRenderTarget(target);
+        let linking: Promise<unknown> | undefined;
+        try {
+          if (canAsync) linking = gl.compileAsync(group, camera, scene);
+          else gl.compile(group, camera, scene);
+        } finally {
+          for (const object of revealed) object.visible = false;
+          group.children.length = 0;
+          gl.setRenderTarget(previous);
+        }
+        if (linking) {
+          const tracked = linking
+            .catch(() => {})
+            .finally(() => {
+              inflightCompileAll.delete(tracked);
+              if (disposed) return;
+              completed = Math.min(total, completed + batch.length);
+              onProgress?.(completed / total);
+            });
+          inflightCompileAll.add(tracked);
+          batches.push(tracked);
+        } else {
+          completed = Math.min(total, completed + batch.length);
+          onProgress?.(completed / total);
+        }
+      }
+      if (batches.length) await Promise.all(batches);
+      if (inflightCompileAll.size) await Promise.all([...inflightCompileAll]);
+      if (!disposed) onProgress?.(1);
     },
     async compileAll(target: WebGLRenderTarget | null, onProgress?: (ratio: number) => void) {
       scene.updateMatrixWorld();
@@ -1010,6 +1150,97 @@ export function roomWarmup(
       visible = [];
     },
     scan: () => scan(),
+    scanSubtree: (subtree: Object3D) => scan(undefined, subtree),
+    stepIdle(
+      target: WebGLRenderTarget | null,
+      options?: {
+        paused?: boolean;
+        maxCompileBatch?: number;
+        maxTextures?: number;
+        textureBudgetMs?: number;
+      },
+    ) {
+      liveFront = undefined;
+      const paused = options?.paused ?? false;
+      if (paused || disposed) {
+        const readyTexturesPending = countReadyTextures(maps);
+        return {
+          compiled: 0,
+          uploaded: 0,
+          linking: bgLinking,
+          pendingShaders: Math.max(0, queue.length - offset),
+          pendingTextures: maps.size,
+          readyTexturesPending,
+          gpuReadyForZone: false,
+          idleDone: false,
+        };
+      }
+      let compiled = 0;
+      let uploaded = 0;
+      let ranSyncCompile = false;
+      if (!bgLinking && offset < queue.length) {
+        const canAsync =
+          typeof gl.compileAsync === 'function' &&
+          Boolean(gl.extensions?.has('KHR_parallel_shader_compile'));
+        const batchCap = options?.maxCompileBatch ?? (canAsync ? 2 : 1);
+        const revealed: Renderable[] = [];
+        while (offset < queue.length && group.children.length < batchCap) {
+          const object = queue[offset++];
+          if (!object.parent || hasPreviewProgram(object, target)) continue;
+          const sig = compileSignature(object);
+          if (bgSignatures.has(sig)) continue;
+          bgSignatures.add(sig);
+          if (!object.visible) {
+            object.visible = true;
+            revealed.push(object);
+          }
+          group.children.push(object);
+        }
+        if (group.children.length) {
+          compiled = group.children.length;
+          const previous = gl.getRenderTarget();
+          gl.setRenderTarget(target);
+          try {
+            if (canAsync) {
+              bgLinking = true;
+              const linking = gl.compileAsync(group, camera, scene);
+              const finish = () => {
+                bgLinking = false;
+              };
+              void linking.then(finish, finish);
+            } else {
+              ranSyncCompile = true;
+              gl.compile(group, camera, scene);
+            }
+          } finally {
+            for (const object of revealed) object.visible = false;
+            group.children.length = 0;
+            gl.setRenderTarget(previous);
+          }
+        }
+        if (offset === queue.length) offset = queue.length = 0;
+      }
+      // Overlap texture uploads with async shader linking (and whenever shaders are drained).
+      if (!ranSyncCompile && maps.size) {
+        const maxTextures = options?.maxTextures ?? 2;
+        const textureBudgetMs = options?.textureBudgetMs ?? 2;
+        uploaded = uploadBudget(maps, textureBudgetMs, maxTextures).uploaded;
+      }
+      const pendingShaders = Math.max(0, queue.length - offset);
+      const pendingTextures = maps.size;
+      const readyTexturesPending = countReadyTextures(maps);
+      const gpuReadyForZone = !bgLinking && pendingShaders === 0 && readyTexturesPending === 0;
+      return {
+        compiled,
+        uploaded,
+        linking: bgLinking,
+        pendingShaders,
+        pendingTextures,
+        readyTexturesPending,
+        gpuReadyForZone,
+        idleDone: !bgLinking && pendingShaders === 0 && pendingTextures === 0,
+      };
+    },
     step(target: WebGLRenderTarget | null, paused = false) {
       liveFront = undefined;
       if (paused) return;
@@ -1068,4 +1299,305 @@ export function roomWarmup(
       } else if (maps.size) upload(maps, 2);
     },
   };
+}
+
+export type PrewarmPhase = 'p0' | 'p1' | 'p2' | 'complete';
+export type PrewarmZoneSweep = 'east-workshop' | 'south-rear' | 'west-window';
+export type PrewarmBoostTarget = 'bench' | 'gear' | 'cabinet' | 'window';
+export type PrewarmRearArea = 'desk' | 'bench' | 'gear' | 'cabinet';
+
+export type ProgressivePrewarmConfig = {
+  interactionCooldownMs?: number;
+  preloadAllWindowCities: boolean;
+  p1Zones?: readonly PrewarmZoneSweep[];
+  startP1: (boostArea?: PrewarmRearArea) => Promise<void>;
+  startP2: (options: { preloadAllWindowCities: boolean }) => Promise<void>;
+  onBoost?: (target: PrewarmBoostTarget) => void;
+  now?: () => number;
+};
+
+type IdleTaskEntry = {
+  priority: number;
+  zone?: PrewarmZoneSweep;
+  task: () => void;
+};
+
+function boostTargetToZone(target: PrewarmBoostTarget): PrewarmZoneSweep {
+  if (target === 'bench') return 'east-workshop';
+  if (target === 'window') return 'west-window';
+  return 'south-rear';
+}
+
+export function createProgressivePrewarmScheduler(config: ProgressivePrewarmConfig) {
+  const cooldownMs = config.interactionCooldownMs ?? 160;
+  const p1Zones = config.p1Zones ?? [];
+  const now = config.now ?? (() => performance.now());
+  let phase: PrewarmPhase = 'p0';
+  let p1Started = false;
+  let p1Done = false;
+  let p2Started = false;
+  let p2Done = false;
+  let disposed = false;
+  let wasInteracting = false;
+  let interactionReleasedAt = 0;
+  let boostedRearArea: PrewarmRearArea | undefined;
+  const boostedZones = new Set<PrewarmZoneSweep>();
+  const boostedTargets = new Set<PrewarmBoostTarget>();
+  const idleTasks: IdleTaskEntry[] = [];
+  const pendingSweeps: PrewarmZoneSweep[] = [];
+  const sweptZones = new Set<PrewarmZoneSweep>();
+
+  function allP1ZonesSwept(): boolean {
+    for (let i = 0; i < p1Zones.length; i++) {
+      if (!sweptZones.has(p1Zones[i])) return false;
+    }
+    return true;
+  }
+
+  function triggerP2() {
+    if (disposed || p2Started) return;
+    p2Started = true;
+    if (phase === 'p1' && p1Done) phase = 'p2';
+    void Promise.resolve(config.startP2({ preloadAllWindowCities: config.preloadAllWindowCities }))
+      .catch(() => {})
+      .finally(() => {
+        if (disposed) return;
+        p2Done = true;
+      });
+  }
+
+  function maybeTriggerP2() {
+    if (disposed || p2Started || !p1Done || !allP1ZonesSwept()) return;
+    if (phase === 'p1') phase = 'p2';
+    triggerP2();
+  }
+
+  function triggerP1() {
+    if (disposed || p1Started) return;
+    p1Started = true;
+    phase = 'p1';
+    void Promise.resolve(config.startP1(boostedRearArea))
+      .catch(() => {})
+      .finally(() => {
+        if (disposed) return;
+        p1Done = true;
+        maybeTriggerP2();
+      });
+  }
+
+  function canRunBackgroundWork(interacting: boolean, paused: boolean): boolean {
+    if (disposed || paused) return false;
+    if (interacting) {
+      wasInteracting = true;
+      interactionReleasedAt = 0;
+      return false;
+    }
+    const current = now();
+    if (wasInteracting) {
+      wasInteracting = false;
+      interactionReleasedAt = current;
+      if (cooldownMs > 0) return false;
+    }
+    if (interactionReleasedAt > 0 && current - interactionReleasedAt < cooldownMs) {
+      return false;
+    }
+    return true;
+  }
+
+  function promoteZone(zone: PrewarmZoneSweep) {
+    boostedZones.add(zone);
+    for (const entry of idleTasks) {
+      if (entry.zone === zone && entry.priority < 100) entry.priority = 100;
+    }
+    idleTasks.sort((a, b) => b.priority - a.priority);
+    const sweepIndex = pendingSweeps.indexOf(zone);
+    if (sweepIndex > 0) {
+      pendingSweeps.splice(sweepIndex, 1);
+      pendingSweeps.unshift(zone);
+    }
+  }
+
+  return {
+    markP0Complete() {
+      if (disposed || phase !== 'p0') return;
+      triggerP1();
+    },
+    canRunBackgroundWork,
+    enqueueIdleTask(task: () => void, options?: { priority?: number; zone?: PrewarmZoneSweep }) {
+      if (disposed) return;
+      const zone = options?.zone;
+      const basePriority = options?.priority ?? 10;
+      const priority = zone && boostedZones.has(zone) ? Math.max(basePriority, 100) : basePriority;
+      const entry: IdleTaskEntry = { priority, zone, task };
+      let insertAt = idleTasks.length;
+      for (let i = 0; i < idleTasks.length; i++) {
+        if (idleTasks[i].priority < priority) {
+          insertAt = i;
+          break;
+        }
+      }
+      idleTasks.splice(insertAt, 0, entry);
+    },
+    runIdleSlice(
+      interacting: boolean,
+      paused: boolean,
+      options?: { maxTasks?: number; budgetMs?: number },
+    ) {
+      if (!canRunBackgroundWork(interacting, paused) || !idleTasks.length) return 0;
+      const maxTasks = options?.maxTasks ?? 1;
+      const budgetMs = options?.budgetMs ?? 4;
+      const start = now();
+      let ran = 0;
+      while (idleTasks.length > 0 && ran < maxTasks) {
+        if (ran > 0 && now() - start >= budgetMs) break;
+        const next = idleTasks.shift()!;
+        next.task();
+        ran++;
+      }
+      return ran;
+    },
+    markZoneReadyForSweep(zone: PrewarmZoneSweep) {
+      if (disposed || sweptZones.has(zone) || pendingSweeps.includes(zone)) return;
+      if (boostedZones.has(zone)) pendingSweeps.unshift(zone);
+      else pendingSweeps.push(zone);
+    },
+    nextZoneSweep(
+      interacting: boolean,
+      paused: boolean,
+      gpuIdle: boolean,
+    ): PrewarmZoneSweep | null {
+      if (!canRunBackgroundWork(interacting, paused) || !gpuIdle) return null;
+      let pickIndex = -1;
+      for (let i = 0; i < pendingSweeps.length; i++) {
+        const candidate = pendingSweeps[i];
+        if (!idleTasks.some((entry) => entry.zone === candidate)) {
+          pickIndex = i;
+          break;
+        }
+      }
+      if (pickIndex < 0) return null;
+      const next = pendingSweeps.splice(pickIndex, 1)[0];
+      sweptZones.add(next);
+      maybeTriggerP2();
+      return next;
+    },
+    boost(target: PrewarmBoostTarget) {
+      if (disposed) return;
+      boostedTargets.add(target);
+      const zone = boostTargetToZone(target);
+      promoteZone(zone);
+      if (target === 'bench' || target === 'gear' || target === 'cabinet') {
+        boostedRearArea = target;
+      } else if (target === 'window') {
+        triggerP2();
+      }
+      config.onBoost?.(target);
+    },
+    checkComplete(gpuIdle: boolean) {
+      if (disposed) return false;
+      if (phase === 'complete') return true;
+      if (
+        p1Done &&
+        p2Done &&
+        allP1ZonesSwept() &&
+        idleTasks.length === 0 &&
+        pendingSweeps.length === 0 &&
+        gpuIdle
+      ) {
+        phase = 'complete';
+        return true;
+      }
+      return false;
+    },
+    dispose() {
+      disposed = true;
+      idleTasks.length = 0;
+      pendingSweeps.length = 0;
+    },
+    state() {
+      return {
+        phase,
+        p1Started,
+        p1Done,
+        p2Started,
+        p2Done,
+        pendingIdleTasks: idleTasks.length,
+        pendingSweeps: [...pendingSweeps],
+        sweptZones: [...sweptZones],
+        boostedTargets: [...boostedTargets],
+      };
+    },
+  };
+}
+
+export type ProgressivePrewarmScheduler = ReturnType<typeof createProgressivePrewarmScheduler>;
+
+function hasLightDescendant(node: Object3D): boolean {
+  if (node instanceof Light) return true;
+  for (let i = 0; i < node.children.length; i++) {
+    if (hasLightDescendant(node.children[i])) return true;
+  }
+  return false;
+}
+
+/**
+ * Hides non-light prop subtrees of an un-warmed P1 zone so immediate 360° turns
+ * render the already-compiled room shell at 0-stutter without changing active
+ * `THREE.Light` counts (which would trigger full-scene shader recompilation).
+ */
+export function applyZoneGate(roots: readonly Object3D[], hiddenNodes: Set<Object3D>) {
+  const hideSafe = (node: Object3D) => {
+    if (node instanceof Light) return;
+    if (!hasLightDescendant(node)) {
+      if (node.visible || node.userData.studioZoneCulled === true) {
+        node.visible = false;
+        node.userData.studioZoneGated = true;
+        hiddenNodes.add(node);
+      }
+      return;
+    }
+    for (let i = 0; i < node.children.length; i++) {
+      hideSafe(node.children[i]);
+    }
+  };
+  for (let i = 0; i < roots.length; i++) {
+    hideSafe(roots[i]);
+  }
+}
+
+/**
+ * Releases gated prop subtrees once their zone has finished batching, async
+ * shader compilation, texture upload, and silent warm sweep. Respects
+ * `studioZoneCulled` so off-screen zones remain culled until in view.
+ */
+export function releaseZoneGate(hiddenNodes: Set<Object3D>) {
+  for (const node of hiddenNodes) {
+    delete node.userData.studioZoneGated;
+    if (node.userData.studioZoneCulled !== true) {
+      node.visible = true;
+    }
+  }
+  hiddenNodes.clear();
+}
+
+/**
+ * Temporarily restores gated nodes inside `subtree` while running visibility-sensitive
+ * passes such as `batchStaticSubtree`, then re-hides them synchronously in `finally`.
+ */
+export function withZoneGateTemporarilyReleased<T>(subtree: Object3D, work: () => T): T {
+  const restored: Object3D[] = [];
+  subtree.traverse((node) => {
+    if (!node.visible && node.userData.studioZoneGated === true) {
+      node.visible = true;
+      restored.push(node);
+    }
+  });
+  try {
+    return work();
+  } finally {
+    for (let i = 0; i < restored.length; i++) {
+      const node = restored[i];
+      if (node.userData.studioZoneGated === true) node.visible = false;
+    }
+  }
 }

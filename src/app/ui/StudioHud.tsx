@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Volume2, VolumeX } from 'lucide-react';
 import type { Mode } from '../../scene/interaction';
 import { local, type Locale } from '../locale';
 
@@ -75,8 +75,10 @@ type Props = {
   locale: Locale;
   hint: string;
   showKeyboardHints: boolean;
+  audioMuted: boolean;
   hoverCueRef: RefObject<HoverCueHandle | null>;
   objectCaptionRef: RefObject<HTMLDivElement | null>;
+  onToggleAudio: () => void;
   onExit: () => void;
 };
 
@@ -86,8 +88,10 @@ export default function StudioHud({
   locale,
   hint,
   showKeyboardHints,
+  audioMuted,
   hoverCueRef,
   objectCaptionRef,
+  onToggleAudio,
   onExit,
 }: Props) {
   const t = (en: string, zh: string) => local(locale, en, zh);
@@ -100,6 +104,24 @@ export default function StudioHud({
 
   return (
     <>
+      {!showKeyboardHints && ready && mode !== 'computer' && (
+        <button
+          type="button"
+          className="mobile-audio-toggle"
+          data-audio-toggle=""
+          aria-pressed={audioMuted}
+          aria-label={
+            audioMuted ? t('Unmute studio audio', '开启声音') : t('Mute studio audio', '静音')
+          }
+          onClick={onToggleAudio}
+        >
+          {audioMuted ? (
+            <VolumeX aria-hidden="true" size={18} strokeWidth={2.1} />
+          ) : (
+            <Volume2 aria-hidden="true" size={18} strokeWidth={2.1} />
+          )}
+        </button>
+      )}
       {ready &&
         mode === 'bench' &&
         (showKeyboardHints ? (

@@ -2,6 +2,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import * as T from 'three';
 import { createStudioLoadingManager, defaultStudioLoadingManager } from './asset-loading';
+import { configureAssetWorkers, warmAssetWorkers } from './asset-worker-client';
 import { hasParts, loadParts } from './blender-library';
 import { preloadZoneArchives } from './display-model';
 import { initStudioKtx2 } from './ktx2-loader';
@@ -25,7 +26,16 @@ import {
 import { createStudioInputController, type StudioInputController } from './input-controller';
 import { display } from './hardware';
 import { phoneDisplay } from './development-phone';
-import { Finish, type FirstPicture } from './Finish';
+import { Finish, type FirstPicture, type ZoneGateHandlers } from './Finish';
+import {
+  applyZoneGate,
+  createProgressivePrewarmScheduler,
+  releaseZoneGate,
+  withZoneGateTemporarilyReleased,
+  type PrewarmBoostTarget,
+  type PrewarmZoneSweep,
+  type ProgressivePrewarmScheduler,
+} from './room-warmup';
 import { roomFirstFrame } from './room-first-frame';
 import { warmRoomEffect } from './room-effect-material';
 import { warmRiverFerry } from './river-ferry';
@@ -36,10 +46,13 @@ import { roomVisibility } from './room-visibility';
 import { roomDetail } from './room-detail';
 import {
   batchRoomStaticGeometry,
+  batchStaticSubtree,
   createHeroLru,
   createHoverPicker,
   type HeroLru,
   type HoverPicker,
+  type RoomDetailMatcher,
+  type StaticBatchOptions,
   type StudioZone,
 } from './engine';
 import { surfaceFinish } from './surface-finish';
@@ -79,6 +92,65 @@ const drawerEyeOffset = new T.Vector3(0, 0.54, 0.27);
 const drawerPitch = -Math.atan2(drawerEyeOffset.y, drawerEyeOffset.z);
 const drawerFov = 46;
 const returnDuration = 430;
+const DYNAMIC_BATCH_TARGET_TYPES = new Set(['door', 'drawer', 'cabinet', 'key', 'remote']);
+const DYNAMIC_BATCH_TARGET_IDS = new Set(['filament-printer']);
+const PRESERVED_BATCH_MESH_NAMES = new Set([
+  'screenbar-halo-2 • lens',
+  'Louis Poulsen AJ Floor · polished stainless steel · lining',
+  'LG OLED active pixels and clock',
+]);
+const UNLOADED_BATCH_LOD_MIN_VERTICES = 300;
+
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+function createRoomBatchOptions(
+  model: StudioModel,
+  detail?: RoomDetailMatcher | null,
+  extraSkipSubtrees?: Iterable<T.Object3D>,
+): StaticBatchOptions {
+  const targetRoots = new Set<T.Object3D>(model.byObject.keys());
+  const skipSubtrees = new Set<T.Object3D>();
+  const movableRoots = new Set<T.Object3D>();
+  for (const target of model.targets) {
+    if (
+      DYNAMIC_BATCH_TARGET_TYPES.has(target.type) ||
+      DYNAMIC_BATCH_TARGET_IDS.has(target.id) ||
+      ('onInspect' in target &&
+        target.onInspect !== undefined &&
+        target.object.userData.studioBatchStaticShell !== true)
+    ) {
+      skipSubtrees.add(target.object);
+      movableRoots.add(target.object);
+    } else if (target.type === 'inspect') {
+      movableRoots.add(target.object);
+    }
+  }
+  if (extraSkipSubtrees) {
+    for (const node of extraSkipSubtrees) skipSubtrees.add(node);
+  }
+  const canDualIndexLod = Boolean(
+    detail && detail.isLoaded() && detail.getLodPair && detail.registerLodPair,
+  );
+  const skipGeometry =
+    detail && !canDualIndexLod
+      ? (geometry: T.BufferGeometry) =>
+          detail.isLoaded()
+            ? detail.hasLodGeometry(geometry)
+            : (geometry.attributes.position?.count ?? 0) >= UNLOADED_BATCH_LOD_MIN_VERTICES
+      : undefined;
+  return {
+    skipSubtrees,
+    targetRoots,
+    movableRoots,
+    skipGeometry,
+    preserveNames: PRESERVED_BATCH_MESH_NAMES,
+    freezeStaticMatrices: true,
+    mergeSolidMaterials: true,
+    lodDetail: canDualIndexLod ? (detail ?? undefined) : undefined,
+  };
+}
 
 type Props = {
   platform: StudioPlatformProfile;
@@ -129,6 +201,11 @@ type RigProps = Props & {
   earlyPrewarmReady: RefObject<boolean>;
   assetsReady: RefObject<boolean>;
   forceAllZones: RefObject<boolean>;
+  forcedZonesRef: RefObject<StudioZone[]>;
+  prewarmScheduler: RefObject<ProgressivePrewarmScheduler | null>;
+  zoneGateHandlers: RefObject<ZoneGateHandlers | null>;
+  pendingBgTextures: RefObject<T.Texture[]>;
+  pendingScanSubtrees: RefObject<T.Object3D[]>;
   preparedReflection: RefObject<PreparedReflection | null>;
   phonePanel: RefObject<HTMLDivElement | null>;
   setPhoneHeld: (held: boolean) => void;
@@ -166,6 +243,7 @@ function CameraRig(
     Assembly & {
       earlyRear: boolean;
       fullPrewarm: boolean;
+      progressivePrewarm: boolean;
       firstFrame: ReturnType<typeof roomFirstFrame>;
     },
 ) {
@@ -182,8 +260,10 @@ function CameraRig(
   const reflections = useRef<ReturnType<typeof studioReflections> | null>(null);
   const hoverPickerRef = useRef<HoverPicker | null>(null);
   const heroLruRef = useRef<HeroLru | null>(null);
-  const forcedZonesRef = useRef<StudioZone[]>([]);
+  const forcedZonesRef = props.forcedZonesRef;
   const forcedObjectsRef = useRef<(T.Object3D | null | undefined)[]>([]);
+  const gatedZonesRef = useRef<Set<StudioZone>>(new Set());
+  const bgTextureProxyRef = useRef<T.WebGLRenderer | null>(null);
   const authoringMode = useRef(
     import.meta.env.DEV && new URLSearchParams(location.search).get('review') === 'authoring',
   );
@@ -207,6 +287,14 @@ function CameraRig(
       look.yaw = T.MathUtils.clamp(look.yaw, -0.38, 0.38);
       look.pitch = T.MathUtils.clamp(look.pitch, -0.48, 0.84);
     } else look.pitch = T.MathUtils.clamp(look.pitch, -1.19, 1.13);
+    if (area === 'room' && props.progressivePrewarm) {
+      const wrapped = Math.atan2(Math.sin(look.yaw), Math.cos(look.yaw));
+      if (wrapped < -0.55 && wrapped > -2.35) {
+        props.prewarmScheduler.current?.boost('bench');
+      } else if (Math.abs(wrapped) >= 2.15) {
+        props.prewarmScheduler.current?.boost('gear');
+      }
+    }
   }
   const zoom = useRef({ room: roomFov, bench: viewFov });
   const station = useRef<Station>('room');
@@ -421,21 +509,30 @@ function CameraRig(
             .catch(() => {});
     roomMaterials.current = visibility;
     reflections.current = reflectionMap;
-    const reflectionSelectPromise = props.fullPrewarm
-      ? reflectionMap.select(live.current.environment.night, live.current.environment.quality, {
-          skipPreview: true,
-        })
-      : Promise.resolve();
+    const reflectionSelectPromise =
+      props.fullPrewarm || props.progressivePrewarm
+        ? reflectionMap.select(live.current.environment.night, live.current.environment.quality, {
+            skipPreview: true,
+          })
+        : Promise.resolve();
     const reflectionPromise = props.fullPrewarm
       ? Promise.all([
           reflectionSelectPromise,
           reflectionMap.preload(live.current.environment.quality),
         ]).then(() => {})
-      : Promise.resolve();
+      : reflectionSelectPromise;
     if (props.fullPrewarm) {
       void reflectionSelectPromise.then(() => {
         if (surfaceAbort.signal.aborted || props.assetsReady.current) return;
         visibility.prepareMaterials();
+        props.earlyPrewarmReady.current = true;
+      });
+    } else if (props.progressivePrewarm) {
+      void reflectionSelectPromise.then(() => {
+        if (surfaceAbort.signal.aborted || props.assetsReady.current) return;
+        for (const root of [...model.zoneRoots.desk, ...model.zoneRoots.north]) {
+          visibility.prepareMaterials(root);
+        }
         props.earlyPrewarmReady.current = true;
       });
     }
@@ -573,7 +670,262 @@ function CameraRig(
       deskHeroPreloadStarted = true;
       scheduleNextDeskHero();
     };
-    if (props.fullPrewarm) {
+    const gatedZones = new Set<StudioZone>(
+      props.progressivePrewarm ? ['east-workshop', 'south-rear'] : [],
+    );
+    gatedZonesRef.current = gatedZones;
+    const gatedHidden = new Map<StudioZone, Set<T.Object3D>>([
+      ['east-workshop', new Set()],
+      ['south-rear', new Set()],
+    ]);
+    const reapplyGatedZones = () => {
+      for (const z of gatedZones) {
+        if (z !== 'east-workshop' && z !== 'south-rear') continue;
+        const hidden = gatedHidden.get(z);
+        if (hidden) applyZoneGate(model.getDeferredPropRoots(z), hidden);
+      }
+    };
+    if (props.progressivePrewarm) {
+      reapplyGatedZones();
+      props.zoneGateHandlers.current = {
+        unlock(zone: PrewarmZoneSweep) {
+          if (zone === 'west-window' || !gatedZones.has(zone)) return;
+          gatedZones.delete(zone);
+          const hidden = gatedHidden.get(zone);
+          if (hidden) releaseZoneGate(hidden);
+        },
+        reapplyRemaining: reapplyGatedZones,
+        onZoneWarmed(zone: PrewarmZoneSweep) {
+          if (surfaceAbort.signal.aborted || zone === 'west-window') return;
+          if (gatedZones.size === 0 || model.zoneCuller.isZoneVisible(zone)) {
+            shadowWarmup.current = Math.max(shadowWarmup.current, 1);
+          }
+        },
+      };
+    }
+
+    const prepareAndBatchSubtree = (subtree: T.Object3D, gatedZone?: StudioZone) => {
+      if (surfaceAbort.signal.aborted) return;
+      withZoneGateTemporarilyReleased(subtree, () => {
+        visibility.prepareMaterials(subtree);
+        finishNormals.current?.(subtree);
+        if (!disableRoomLod.current) roomMeshes.current?.refresh();
+        if (!authoringMode.current && !disableRoomBatch.current && subtree.children.length > 0) {
+          const batchOptions = createRoomBatchOptions(model, roomMeshes.current);
+          batchStaticSubtree(subtree, batchOptions);
+          visibility.prepareMaterials(subtree);
+        }
+      });
+      if (gatedZone && gatedZones.has(gatedZone)) {
+        const hidden = gatedHidden.get(gatedZone);
+        if (hidden) applyZoneGate([subtree], hidden);
+      }
+      props.pendingScanSubtrees.current.push(subtree);
+    };
+
+    const bgTextureProxy = {
+      initTexture(texture: T.Texture) {
+        if (!surfaceAbort.signal.aborted) props.pendingBgTextures.current.push(texture);
+      },
+    } as unknown as T.WebGLRenderer;
+    bgTextureProxyRef.current = bgTextureProxy;
+
+    if (props.progressivePrewarm) {
+      live.current.onProgress(0.22, 'Loading desk geometry & textures...');
+      const lodPromise =
+        !authoringMode.current && !disableRoomLod.current
+          ? (roomMeshes.current?.preload() ?? Promise.resolve())
+          : Promise.resolve();
+      if (!authoringMode.current && !disableRoomLod.current) roomMeshes.current?.select(true);
+
+      const enqueueZoneIdlePrep = (
+        zone: PrewarmZoneSweep,
+        subtrees: readonly T.Object3D[],
+        priority: number,
+      ) => {
+        const scheduler = props.prewarmScheduler.current;
+        if (!scheduler || surfaceAbort.signal.aborted) return;
+        const unique = [...new Set(subtrees)];
+        const studioZone = zone === 'west-window' ? undefined : zone;
+        const groups: T.Object3D[][] = [];
+        const leaves: T.Object3D[] = [];
+        for (let i = 0; i < unique.length; i++) {
+          const subtree = unique[i];
+          if (subtree.children.length === 0) leaves.push(subtree);
+          else groups.push([subtree]);
+        }
+        if (leaves.length > 0) groups.push(leaves);
+        for (let i = 0; i < groups.length; i++) {
+          const batch = groups[i];
+          const isLast = i === groups.length - 1;
+          scheduler.enqueueIdleTask(
+            () => {
+              if (surfaceAbort.signal.aborted) return;
+              for (let j = 0; j < batch.length; j++) {
+                prepareAndBatchSubtree(batch[j], studioZone);
+              }
+              if (isLast) {
+                model.zoneCuller.refreshBounds();
+                reapplyGatedZones();
+                hoverPicker.invalidate();
+                props.detailRevision.current++;
+                scheduler.markZoneReadyForSweep(zone);
+              }
+            },
+            { priority, zone },
+          );
+        }
+        if (groups.length === 0) {
+          scheduler.markZoneReadyForSweep(zone);
+        }
+      };
+
+      const scheduler = createProgressivePrewarmScheduler({
+        interactionCooldownMs: 80,
+        preloadAllWindowCities: live.current.platform.rendering.preloadAllWindowCities,
+        p1Zones: ['east-workshop', 'south-rear'],
+        onBoost(target: PrewarmBoostTarget) {
+          if (surfaceAbort.signal.aborted) return;
+          if (target === 'bench') {
+            preloadZoneArchives(defaultStudioLoadingManager, ['east-workshop']);
+            void loadParts('workshop').catch(() => {});
+            void model.prepareRear('bench');
+          } else if (target === 'gear' || target === 'cabinet') {
+            preloadZoneArchives(defaultStudioLoadingManager, ['south-rear']);
+            void model.prepareRear(target);
+          } else if (target === 'window') {
+            void reflectionMap.preload(live.current.environment.quality);
+            if (live.current.platform.rendering.preloadAllWindowCities) {
+              void model.preloadWindowScenes(bgTextureProxy, true);
+            }
+          }
+        },
+        startP1(boostArea) {
+          if (surfaceAbort.signal.aborted) return Promise.resolve();
+          const rearZones =
+            boostArea === 'gear' || boostArea === 'cabinet'
+              ? (['south-rear', 'east-workshop'] as const)
+              : (['east-workshop', 'south-rear'] as const);
+          preloadZoneArchives(defaultStudioLoadingManager, rearZones);
+          void loadParts('workshop').catch(() => {});
+          const rearPromise = model.prepareRear(boostArea);
+          scheduler.enqueueIdleTask(
+            () => {
+              if (surfaceAbort.signal.aborted) return;
+              void model.preloadFixtureReflections();
+            },
+            { priority: 18 },
+          );
+
+          // West window is already mounted in P0; scan it & mark sweep (still-gated P1 props stay hidden).
+          scheduler.enqueueIdleTask(
+            () => {
+              if (surfaceAbort.signal.aborted) return;
+              const windowRoot = model.pickRoots[1];
+              if (windowRoot) props.pendingScanSubtrees.current.push(windowRoot);
+              for (const root of model.zoneRoots.north) {
+                props.pendingScanSubtrees.current.push(root);
+              }
+              scheduler.markZoneReadyForSweep('west-window');
+            },
+            { priority: 25, zone: 'west-window' },
+          );
+
+          const benchPrepared = model.rearAreaReady('bench').then(() => {
+            if (surfaceAbort.signal.aborted) return;
+            enqueueZoneIdlePrep('east-workshop', model.getDeferredPropRoots('east-workshop'), 20);
+          });
+
+          const southPrepared = Promise.all([
+            model.rearAreaReady('gear'),
+            model.rearAreaReady('cabinet'),
+            model.rearAreaReady('desk'),
+          ]).then(() => {
+            if (surfaceAbort.signal.aborted) return;
+            enqueueZoneIdlePrep('south-rear', model.getDeferredPropRoots('south-rear'), 15);
+          });
+
+          return Promise.allSettled([rearPromise, benchPrepared, southPrepared]).then(() => {
+            if (surfaceAbort.signal.aborted) return;
+            rearDone = true;
+            performance.mark('studio-room-rear-ready');
+            maybeStartDeskHeroPreload();
+          });
+        },
+        startP2({ preloadAllWindowCities }) {
+          if (surfaceAbort.signal.aborted) return Promise.resolve();
+          const tasks: Promise<unknown>[] = [
+            new Promise<void>((resolve) => {
+              scheduler.enqueueIdleTask(
+                () => {
+                  if (surfaceAbort.signal.aborted) {
+                    resolve();
+                    return;
+                  }
+                  void reflectionMap.preload(live.current.environment.quality).finally(resolve);
+                },
+                { priority: 10 },
+              );
+            }),
+          ];
+          if (preloadAllWindowCities) {
+            tasks.push(model.preloadWindowScenes(bgTextureProxy, true));
+          }
+          return Promise.allSettled(tasks).then(() => {});
+        },
+      });
+      props.prewarmScheduler.current = scheduler;
+
+      void Promise.allSettled([
+        props.frontReady(),
+        surfacePromise,
+        reflectionSelectPromise,
+        lodPromise,
+      ]).then(async () => {
+        if (surfaceAbort.signal.aborted) return;
+        live.current.onProgress(0.5, 'Preparing desk materials...');
+        performance.mark('studio-room-material-prep-start');
+        const deferredPropSet = new Set<T.Object3D>([
+          ...model.getDeferredPropRoots('east-workshop'),
+          ...model.getDeferredPropRoots('south-rear'),
+        ]);
+        const p0TopChildren = model.interior.children.filter(
+          (child) => !deferredPropSet.has(child),
+        );
+        let sliceDeadline = performance.now() + 12;
+        for (const child of p0TopChildren) {
+          if (surfaceAbort.signal.aborted) return;
+          visibility.prepareMaterials(child);
+          finishNormals.current?.(child);
+          if (performance.now() >= sliceDeadline) {
+            await nextAnimationFrame();
+            sliceDeadline = performance.now() + 12;
+          }
+        }
+        if (surfaceAbort.signal.aborted) return;
+        const windowRoot = model.pickRoots[1];
+        if (windowRoot) visibility.prepareMaterials(windowRoot);
+        if (!disableRoomLod.current) roomMeshes.current?.refresh();
+        if (!authoringMode.current && !disableRoomBatch.current) {
+          await nextAnimationFrame();
+          if (surfaceAbort.signal.aborted) return;
+          model.zoneCuller.update(camera, { forceAll: true });
+          reapplyGatedZones();
+          const p0BatchOptions = createRoomBatchOptions(model, roomMeshes.current, deferredPropSet);
+          batchStaticSubtree(model.interior, p0BatchOptions);
+          visibility.prepareMaterials(model.interior);
+        }
+        if (surfaceAbort.signal.aborted) return;
+        model.zoneCuller.refreshBounds();
+        model.zoneCuller.update(camera, { forceAll: false });
+        reapplyGatedZones();
+        hoverPicker.invalidate();
+        performance.mark('studio-room-material-prep-end');
+        props.detailRevision.current++;
+        shadowWarmup.current = 2;
+        props.assetsReady.current = true;
+      });
+    } else if (props.fullPrewarm) {
       live.current.onProgress(0.15, 'Loading room geometry & textures...');
       const lodPromise =
         !authoringMode.current && !disableRoomLod.current
@@ -605,6 +957,7 @@ function CameraRig(
           visibility.prepareMaterials();
         }
         model.zoneCuller.refreshBounds();
+        reapplyGatedZones();
         hoverPicker.invalidate();
         performance.mark('studio-room-material-prep-end');
         performance.mark('studio-room-rear-ready');
@@ -625,6 +978,7 @@ function CameraRig(
           visibility.prepareMaterials();
         }
         model.zoneCuller.refreshBounds();
+        reapplyGatedZones();
         hoverPicker.invalidate();
         props.detailRevision.current++;
         shadowWarmup.current = 2;
@@ -691,17 +1045,18 @@ function CameraRig(
     function moveToStation(next: Station) {
       station.current = next;
       if (next === 'bench') {
+        props.prewarmScheduler.current?.boost('bench');
         void model.prepareRear('bench');
         looks.current.bench = { yaw: benchEye.yaw, pitch: benchEye.pitch };
         void model
           .prepareWorkshop()
           .then(() => {
             if (!surfaceAbort.signal.aborted) {
-              finishNormals.current?.();
-              roomMeshes.current?.refresh();
-              batchRoomStaticGeometry(model, roomMeshes.current ?? undefined);
-              visibility.prepareMaterials();
+              for (const root of model.zoneRoots['east-workshop']) {
+                prepareAndBatchSubtree(root, 'east-workshop');
+              }
               model.zoneCuller.refreshBounds();
+              reapplyGatedZones();
               hoverPicker.invalidate();
               props.detailRevision.current++;
             }
@@ -749,8 +1104,14 @@ function CameraRig(
       }
       if (opensStudioView(target) && mode.current !== 'room') leaveFocusedView(target);
       if (target.type === 'window' || target.type === 'remote') {
+        props.prewarmScheduler.current?.boost('window');
         if (live.current.platform.rendering.preloadAllWindowCities) {
-          void model.preloadWindowScenes(renderer, true);
+          void model.preloadWindowScenes(
+            props.progressivePrewarm && bgTextureProxyRef.current
+              ? bgTextureProxyRef.current
+              : renderer,
+            true,
+          );
         }
         void reflectionMap.preload(live.current.environment.quality);
         if (!atWindow(mode.current)) {
@@ -816,10 +1177,13 @@ function CameraRig(
         return;
       }
       if (target.type === 'gear') {
+        props.prewarmScheduler.current?.boost('gear');
         void model.prepareRear('gear');
       } else if (target.id === 'collection-cabinet') {
+        props.prewarmScheduler.current?.boost('cabinet');
         void model.prepareRear('cabinet');
       } else if (target.id === 'filament-printer') {
+        props.prewarmScheduler.current?.boost('bench');
         void model.prepareRear('bench');
       }
       if (isWallView(target.type)) {
@@ -992,7 +1356,17 @@ function CameraRig(
           if (!authoringMode.current) model.preloadHero(target.id);
         },
         onPrepareRear: () => {
-          void model.prepareRear();
+          if (props.progressivePrewarm) {
+            const wrapped = Math.atan2(
+              Math.sin(looks.current.room.yaw),
+              Math.cos(looks.current.room.yaw),
+            );
+            if (wrapped < -0.55 && wrapped > -2.35) props.prewarmScheduler.current?.boost('bench');
+            else if (Math.abs(wrapped) >= 2.15) props.prewarmScheduler.current?.boost('gear');
+            else void model.prepareRear();
+          } else {
+            void model.prepareRear();
+          }
         },
         onOpen: (target) => open(target),
         onExit: exit,
@@ -1114,6 +1488,14 @@ function CameraRig(
     }
     return () => {
       if (import.meta.env.DEV) delete window.__studioReview;
+      props.prewarmScheduler.current?.dispose();
+      props.prewarmScheduler.current = null;
+      props.zoneGateHandlers.current = null;
+      for (const hidden of gatedHidden.values()) releaseZoneGate(hidden);
+      gatedZones.clear();
+      bgTextureProxyRef.current = null;
+      props.pendingBgTextures.current.length = 0;
+      props.pendingScanSubtrees.current.length = 0;
       live.current.controls.current = null;
       inputController.dispose();
       inputRef.current = null;
@@ -1153,6 +1535,10 @@ function CameraRig(
       const run = () => {
         if (!cancelled) preload(gl);
       };
+      if (props.progressivePrewarm && props.prewarmScheduler.current) {
+        props.prewarmScheduler.current.enqueueIdleTask(run, { priority: 2 });
+        return;
+      }
       if (typeof window.requestIdleCallback === 'function') {
         const idle = window.requestIdleCallback(run, { timeout: 600 });
         cancelIdle = () => window.cancelIdleCallback(idle);
@@ -1165,22 +1551,65 @@ function CameraRig(
       cancelled = true;
       cancelIdle();
     };
-  }, [gl, model, props.roomVisible, shaded]);
+  }, [gl, model, props.prewarmScheduler, props.progressivePrewarm, props.roomVisible, shaded]);
 
   useEffect(() => {
     if (!props.roomVisible || !shaded) return;
+    if (props.progressivePrewarm && props.prewarmScheduler.current) {
+      let cancelled = false;
+      let disposeBacks: (() => void) | undefined;
+      props.prewarmScheduler.current.enqueueIdleTask(
+        () => {
+          if (!cancelled) disposeBacks = model.prepareBookBacks();
+        },
+        { priority: 4 },
+      );
+      return () => {
+        cancelled = true;
+        disposeBacks?.();
+      };
+    }
     return model.prepareBookBacks();
-  }, [model, props.roomVisible, shaded]);
+  }, [model, props.prewarmScheduler, props.progressivePrewarm, props.roomVisible, shaded]);
 
   useEffect(() => {
-    if (props.fullPrewarm || !props.roomVisible || (!props.earlyRear && !shaded)) return;
+    if (!props.progressivePrewarm || !props.roomVisible || !shaded) return;
+    let cancelled = false;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (!cancelled) props.prewarmScheduler.current?.markP0Complete();
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [props.prewarmScheduler, props.progressivePrewarm, props.roomVisible, shaded]);
+
+  useEffect(() => {
+    if (
+      props.fullPrewarm ||
+      props.progressivePrewarm ||
+      !props.roomVisible ||
+      (!props.earlyRear && !shaded)
+    )
+      return;
     if (typeof window.requestIdleCallback === 'function') {
       const idle = window.requestIdleCallback(() => void model.prepareRear(), { timeout: 240 });
       return () => window.cancelIdleCallback(idle);
     }
     const timer = window.setTimeout(() => void model.prepareRear(), 32);
     return () => window.clearTimeout(timer);
-  }, [model, props.earlyRear, props.fullPrewarm, props.roomVisible, shaded]);
+  }, [
+    model,
+    props.earlyRear,
+    props.fullPrewarm,
+    props.progressivePrewarm,
+    props.roomVisible,
+    shaded,
+  ]);
 
   useEffect(() => {
     const prepare = model.prepareWaterMotion;
@@ -1207,6 +1636,10 @@ function CameraRig(
                 )
             : undefined,
         );
+      if (props.progressivePrewarm && props.prewarmScheduler.current) {
+        props.prewarmScheduler.current.enqueueIdleTask(enable, { priority: 1 });
+        return;
+      }
       if (typeof window.requestIdleCallback === 'function') {
         const idle = window.requestIdleCallback(enable, { timeout: 1500 });
         cancel = () => window.cancelIdleCallback(idle);
@@ -1219,14 +1652,29 @@ function CameraRig(
       controller.abort();
       cancel();
     };
-  }, [camera, gl, model, props.roomVisible, scene, shaded]);
+  }, [
+    camera,
+    gl,
+    model,
+    props.prewarmScheduler,
+    props.progressivePrewarm,
+    props.roomVisible,
+    scene,
+    shaded,
+  ]);
 
   useEffect(() => {
-    if (props.roomVisible || props.fullPrewarm)
+    if (props.roomVisible || props.fullPrewarm || props.progressivePrewarm)
       void reflections.current?.select(props.environment.night, props.environment.quality, {
-        skipPreview: props.fullPrewarm && !props.roomVisible,
+        skipPreview: (props.fullPrewarm || props.progressivePrewarm) && !props.roomVisible,
       });
-  }, [props.environment.night, props.environment.quality, props.fullPrewarm, props.roomVisible]);
+  }, [
+    props.environment.night,
+    props.environment.quality,
+    props.fullPrewarm,
+    props.progressivePrewarm,
+    props.roomVisible,
+  ]);
 
   const { blinds, angle, reducedMotion } = props.environment;
   useLayoutEffect(() => {
@@ -1235,7 +1683,7 @@ function CameraRig(
   }, [model, blinds, angle, reducedMotion]);
 
   useEffect(() => {
-    if (!props.roomVisible || !shaded) return;
+    if (props.progressivePrewarm || !props.roomVisible || !shaded) return;
     let cancelled = false;
     const warmHiResWindow = () => {
       if (cancelled) return;
@@ -1268,7 +1716,26 @@ function CameraRig(
     const { environment: env, screen } = live.current;
     const load = loading.current;
     if (!load.complete) {
-      if (props.fullPrewarm) {
+      if (props.progressivePrewarm) {
+        if (!props.assetsReady.current) {
+          const total = Math.max(1, assets.total);
+          const stageProgress = 0.22 + 0.28 * Math.min(1, assets.loaded / total);
+          if (stageProgress > load.reported) {
+            load.reported = stageProgress;
+            live.current.onProgress(stageProgress, 'Loading desk geometry & textures...');
+          }
+        }
+        if (props.firstPicture.current === 'drawn') {
+          load.complete = true;
+          setShaded(true);
+          if (
+            import.meta.env.DEV &&
+            new URLSearchParams(location.search).get('review') === 'window'
+          ) {
+            window.__studioReview?.activate('window');
+          }
+        }
+      } else if (props.fullPrewarm) {
         if (!props.assetsReady.current) {
           const loaded = assets.loaded + model.rearAssets.loaded;
           const total = Math.max(1, assets.total + model.rearAssets.total);
@@ -1319,28 +1786,62 @@ function CameraRig(
       (inputRef.current?.turning.size ?? 0) > 0 ||
       performance.now() - lastWheelAt.current < 160;
     if (model.mountedDetails.length) {
-      let visibleArrival = false;
+      const immediateDetails: T.Object3D[] = [];
+      const gatedDetails: T.Object3D[] = [];
       for (const subtree of model.mountedDetails) {
-        roomMaterials.current?.prepareMaterials(subtree);
-        finishNormals.current?.(subtree);
-        let ancestor: T.Object3D | null = subtree;
-        while (ancestor?.visible) ancestor = ancestor.parent;
-        if (ancestor === null) visibleArrival = true;
+        const deferredZone = props.progressivePrewarm
+          ? model.deferredPropZoneOf(subtree)
+          : undefined;
+        if (deferredZone && gatedZonesRef.current.has(deferredZone)) {
+          gatedDetails.push(subtree);
+        } else {
+          immediateDetails.push(subtree);
+        }
+      }
+      if (gatedDetails.length) {
+        props.zoneGateHandlers.current?.reapplyRemaining();
       }
       model.mountedDetails.length = 0;
-      roomMeshes.current?.refresh();
-      model.zoneCuller.refreshBounds();
-      hoverPickerRef.current?.invalidate();
-      props.detailRevision.current++;
-      if (visibleArrival) {
-        shadowWarmup.current = 2;
+      if (immediateDetails.length) {
+        let visibleArrival = false;
+        const shouldDeferHidden = props.progressivePrewarm && props.interacting.current;
+        if (shouldDeferHidden) {
+          for (const subtree of immediateDetails) {
+            let ancestor: T.Object3D | null = subtree;
+            while (ancestor?.visible) ancestor = ancestor.parent;
+            if (ancestor === null) {
+              visibleArrival = true;
+              break;
+            }
+          }
+        }
+        if (shouldDeferHidden && !visibleArrival) {
+          model.mountedDetails.push(...immediateDetails);
+        } else {
+          visibleArrival = false;
+          for (const subtree of immediateDetails) {
+            roomMaterials.current?.prepareMaterials(subtree);
+            finishNormals.current?.(subtree);
+            let ancestor: T.Object3D | null = subtree;
+            while (ancestor?.visible) ancestor = ancestor.parent;
+            if (ancestor === null) visibleArrival = true;
+          }
+          roomMeshes.current?.refresh();
+          model.zoneCuller.refreshBounds();
+          props.zoneGateHandlers.current?.reapplyRemaining();
+          hoverPickerRef.current?.invalidate();
+          props.detailRevision.current++;
+          if (visibleArrival) {
+            shadowWarmup.current = 2;
+          }
+        }
       }
     }
     const authoring = authoringMode.current;
     const roomLodActive =
       !authoring &&
       !disableRoomLod.current &&
-      (load.complete || props.fullPrewarm) &&
+      (load.complete || props.fullPrewarm || props.progressivePrewarm) &&
       (isStation(current) || atWindow(current) || current === 'computer' || current === 'case');
     if (roomLodActive) {
       const detail =
@@ -1701,7 +2202,9 @@ function CameraRig(
       finishReturn();
     }
     const geometryMoving = model.update(
-      props.fullPrewarm && !load.complete ? { ...env, reducedMotion: true } : env,
+      (props.fullPrewarm || props.progressivePrewarm) && !load.complete
+        ? { ...env, reducedMotion: true }
+        : env,
       delta,
       clock.elapsedTime,
       live.current.musicLevels(),
@@ -1712,7 +2215,13 @@ function CameraRig(
       props.nativeLow,
       lookingOutside,
     );
-    const needsShadowUpdate = shadowWarmup.current > 0 || current === 'returning' || geometryMoving;
+    const deferWarmupShadow =
+      props.progressivePrewarm &&
+      props.interacting.current &&
+      !geometryMoving &&
+      current !== 'returning';
+    const needsShadowUpdate =
+      (!deferWarmupShadow && shadowWarmup.current > 0) || current === 'returning' || geometryMoving;
     const forcedZones = forcedZonesRef.current;
     forcedZones.length = 0;
     if (current === 'bench' || atBench || (!load.complete && workbenchWarmup.current))
@@ -1731,10 +2240,16 @@ function CameraRig(
     if (drawerFocus.current) forcedObjects.push(drawerFocus.current.object);
 
     model.zoneCuller.update(camera, {
-      forceAll: authoring || needsShadowUpdate || props.forceAllZones.current,
+      forceAll:
+        authoring ||
+        props.forceAllZones.current ||
+        (needsShadowUpdate && (!props.progressivePrewarm || load.complete)),
       forceZones: forcedZones,
       forceObjects: forcedObjects,
     });
+    if (props.progressivePrewarm) {
+      props.zoneGateHandlers.current?.reapplyRemaining();
+    }
 
     if (needsShadowUpdate) {
       shadowWarmup.current = Math.max(0, shadowWarmup.current - 1);
@@ -1775,12 +2290,15 @@ function StudioRoom({
     });
     const rearMode = query.get('studio-rear');
     const waterMotion = query.get('studio-water-motion');
-    const fullPrewarm =
-      !query.has('studio-warmup') &&
-      query.get('studio-high-startup') !== 'legacy' &&
-      !nativeLow &&
-      query.get('studio-low-shading') !== 'simple' &&
-      rearMode !== 'late';
+    const prewarmParam = query.get('studio-prewarm');
+    const legacyStartup =
+      query.has('studio-warmup') ||
+      query.get('studio-high-startup') === 'legacy' ||
+      nativeLow ||
+      query.get('studio-low-shading') === 'simple' ||
+      rearMode === 'late';
+    const fullPrewarm = !legacyStartup && prewarmParam === 'full';
+    const progressivePrewarm = !legacyStartup && !fullPrewarm;
     const deferWaterMotion = fullPrewarm ? waterMotion === 'deferred' : waterMotion !== 'eager';
     const buildMode = query.get('studio-build');
     const waterfront = query.get('studio-waterfront');
@@ -1788,6 +2306,7 @@ function StudioRoom({
       firstFrame,
       progressive,
       fullPrewarm,
+      progressivePrewarm,
       environment: props.environment,
       earlyRear: rearMode === 'early' || rearMode === 'idle',
       sliced:
@@ -1795,14 +2314,15 @@ function StudioRoom({
       simpleLow: query.get('studio-low-shading') === 'simple',
       options: {
         deferBookBacks: query.get('studio-startup') !== 'eager-books',
-        prioritizeRear: rearMode === 'priority' || rearMode === 'early',
+        prioritizeRear: progressivePrewarm || rearMode === 'priority' || rearMode === 'early',
         preloadInspection: query.get('studio-details') === 'preload',
         atlasDetailOnInspect: query.get('studio-atlas-detail') !== 'eager',
         mergeFirst: query.get('studio-batching') !== 'transform-first',
         deferWaterMotion,
         windowOnlyWater: nativeLow && waterMotion === 'window',
         warmWaterfront:
-          waterfront === 'warm' || (deferWaterMotion && waterfront !== 'cold')
+          !progressivePrewarm &&
+          (waterfront === 'warm' || (deferWaterMotion && waterfront !== 'cold'))
             ? (material: T.ShaderMaterial) => firstFrame.warmWaterfront(gl, material)
             : undefined,
       },
@@ -1810,6 +2330,7 @@ function StudioRoom({
   });
   const { firstFrame } = startup;
   const ktx2WorkerLimit = props.platform.rendering.ktx2WorkerLimit;
+  const assetWorkerLimit = props.platform.formFactor === 'mobile' ? 1 : 2;
   const onContextLostRef = useRef(props.onContextLost);
   onContextLostRef.current = props.onContextLost;
 
@@ -1826,7 +2347,7 @@ function StudioRoom({
   const [assembly, setAssembly] = useState<Assembly | null>(() => {
     if (startup.sliced || !hasParts('studio')) return null;
     initStudioKtx2(gl, { workerLimit: ktx2WorkerLimit });
-    if (!startup.fullPrewarm) firstFrame.warm(gl);
+    if (!startup.fullPrewarm && !startup.progressivePrewarm) firstFrame.warm(gl);
     const { assets, manager, frontReady } = assemblyLoading();
     performance.mark('studio-room-build-start');
     const model = buildStudio(manager, startup.environment, startup.options);
@@ -1842,10 +2363,15 @@ function StudioRoom({
 
   useEffect(() => {
     if (startedSync.current) return;
+    configureAssetWorkers({ maxWorkers: assetWorkerLimit });
     initStudioKtx2(gl, { workerLimit: ktx2WorkerLimit });
-    if (!startup.fullPrewarm) firstFrame.warm(gl);
+    if (!startup.fullPrewarm && !startup.progressivePrewarm) firstFrame.warm(gl);
     let cancelled = false;
-    if (startup.fullPrewarm) {
+    if (startup.progressivePrewarm) {
+      reportProgress.current(0.05, 'Initializing studio...');
+      // Only preload P0 desk & north zone bundles while room-parts.bpk inflates.
+      preloadZoneArchives(defaultStudioLoadingManager, ['desk', 'north']);
+    } else if (startup.fullPrewarm) {
       reportProgress.current(0.06, 'Loading room geometry & textures...');
       // Begin downloading & decoding all 4 spatial zone archives and workshop tools
       // in parallel while room-parts.bpk finishes inflating.
@@ -1861,7 +2387,9 @@ function StudioRoom({
 
     const buildNow = () => {
       if (cancelled) return;
-      if (startup.fullPrewarm) {
+      if (startup.progressivePrewarm) {
+        reportProgress.current(0.08, 'Building desk scene...');
+      } else if (startup.fullPrewarm) {
         reportProgress.current(0.14, 'Loading room geometry & textures...');
       }
       const { assets, manager, frontReady } = assemblyLoading();
@@ -1880,6 +2408,8 @@ function StudioRoom({
       }
       const steps = buildStudioSteps(manager, startup.environment, startup.options);
       let started = false;
+      let buildStepsCompleted = 0;
+      const estimatedBuildSteps = 16;
 
       function advance() {
         if (cancelled) return;
@@ -1888,9 +2418,10 @@ function StudioRoom({
             started = true;
             performance.mark('studio-room-build-start');
           }
-          const deadline = performance.now() + 5;
+          const deadline = performance.now() + 12;
           do {
             const step = steps.next();
+            buildStepsCompleted++;
             if (!step.done) continue;
             const model = step.value;
             complete = true;
@@ -1899,6 +2430,10 @@ function StudioRoom({
             setAssembly({ model, assets, frontReady });
             return;
           } while (performance.now() < deadline);
+          if (startup.progressivePrewarm) {
+            const ratio = Math.min(1, buildStepsCompleted / estimatedBuildSteps);
+            reportProgress.current(0.08 + ratio * 0.12, 'Building desk scene...');
+          }
           frame = requestAnimationFrame(advance);
         } catch (error) {
           setFailure({ error });
@@ -1921,7 +2456,7 @@ function StudioRoom({
       cancelAnimationFrame(frame);
       if (!complete) firstFrame.dispose();
     };
-  }, [firstFrame, gl, ktx2WorkerLimit, startup]);
+  }, [assetWorkerLimit, firstFrame, gl, ktx2WorkerLimit, startup]);
 
   useLayoutEffect(() => {
     if (!startup.options.preloadInspection || !assembly) return;
@@ -1958,6 +2493,7 @@ function StudioRoom({
         nativeLow={nativeLow}
         earlyRear={startup.earlyRear}
         fullPrewarm={startup.fullPrewarm}
+        progressivePrewarm={startup.progressivePrewarm}
         firstFrame={firstFrame}
       />
       <Finish
@@ -1972,9 +2508,16 @@ function StudioRoom({
         interacting={props.interacting}
         cssGrade={props.cssGrade}
         fullPrewarm={startup.fullPrewarm}
+        progressivePrewarm={startup.progressivePrewarm}
         earlyPrewarmReady={props.earlyPrewarmReady}
         assetsReady={props.assetsReady}
         forceAllZones={props.forceAllZones}
+        forcedZonesRef={props.forcedZonesRef}
+        prewarmScheduler={props.prewarmScheduler}
+        zoneGateHandlers={props.zoneGateHandlers}
+        pendingBgTextures={props.pendingBgTextures}
+        pendingScanSubtrees={props.pendingScanSubtrees}
+        zoneCuller={assembly.model.zoneCuller}
         onPrewarmProgress={props.onProgress}
         workbench={assembly.model.workbench}
         setLowScale={setLowScale}
@@ -2023,6 +2566,11 @@ export default function StudioView(props: Props) {
   const earlyPrewarmReady = useRef(false);
   const assetsReady = useRef(false);
   const forceAllZones = useRef(false);
+  const forcedZonesRef = useRef<StudioZone[]>([]);
+  const prewarmScheduler = useRef<ProgressivePrewarmScheduler | null>(null);
+  const zoneGateHandlers = useRef<ZoneGateHandlers | null>(null);
+  const pendingBgTextures = useRef<T.Texture[]>([]);
+  const pendingScanSubtrees = useRef<T.Object3D[]>([]);
   const [lowScale, setLowScale] = useState(() =>
     props.platform.formFactor === 'mobile'
       ? props.initialLowScale < 1
@@ -2070,6 +2618,8 @@ export default function StudioView(props: Props) {
           alpha: false,
         }}
         onCreated={({ gl }) => {
+          configureAssetWorkers({ maxWorkers: props.platform.formFactor === 'mobile' ? 1 : 2 });
+          warmAssetWorkers();
           initStudioKtx2(gl, { workerLimit: props.platform.rendering.ktx2WorkerLimit });
           gl.debug.checkShaderErrors = import.meta.env.DEV;
           gl.toneMapping = T.ACESFilmicToneMapping;
@@ -2094,6 +2644,11 @@ export default function StudioView(props: Props) {
           earlyPrewarmReady={earlyPrewarmReady}
           assetsReady={assetsReady}
           forceAllZones={forceAllZones}
+          forcedZonesRef={forcedZonesRef}
+          prewarmScheduler={prewarmScheduler}
+          zoneGateHandlers={zoneGateHandlers}
+          pendingBgTextures={pendingBgTextures}
+          pendingScanSubtrees={pendingScanSubtrees}
           preparedReflection={preparedReflection}
           phonePanel={phonePanel}
           setPhoneHeld={setPhoneHeld}

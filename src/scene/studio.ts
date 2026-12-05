@@ -46,7 +46,7 @@ import { skogDiffuser } from './still-life';
 import { flightProof, cardStorage } from './flight-proof';
 
 import { opensStudioView, type Mode, type Target } from './interaction';
-import { createZoneCuller } from './engine/zone-culler';
+import { createZoneCuller, type StudioZone } from './engine/zone-culler';
 
 export {
   opensStudioView,
@@ -137,12 +137,14 @@ export function* buildStudioSteps(
   const architectureParts = architecture(interior, p, bridgePrint);
   yield;
   const { drawers, drawerInteriors, drive } = deskFurniture(interior, p, loader);
+  yield;
   const { card: memoryCard, prepare: prepareCard } = cardStorage(
     drawerInteriors[3],
     p,
     [0.105, -0.068, -0.208],
     detailMounted,
   );
+  yield;
   const window = buildWindow(
     root,
     p,
@@ -195,9 +197,12 @@ export function* buildStudioSteps(
   });
   yield;
   const fieldGear = outdoorRail(rearWall, p, rearLoader, rear.defer('gear'));
+  yield;
   const vitrine = collectionVitrine(rearWall, p, rearLoader, rear.defer('cabinet'));
+  yield;
   const floorLamp = cabinetFloorLight(interior, p);
   const printer = filamentPrinter(interior, p, rearLoader, deferBench);
+  yield;
   taskChair(interior, p, rearLoader, deferDesk);
   yield;
 
@@ -233,6 +238,7 @@ export function* buildStudioSteps(
   const { mat: pad } = deskSetup;
   const mat = group(interior, 'Desk mat', [pad.x, pad.top - 0.0015, pad.z]);
   void deskPad(mat, manager);
+  yield;
   const { screen, updateDisplay, screenBar, codexMicro } = monitor(interior, p, manager);
   yield;
   const {
@@ -246,6 +252,7 @@ export function* buildStudioSteps(
     p,
     photo('/media/graphics/white-dunes.webp'),
   );
+  yield;
   const microphone = wirelessMicrophone(interior, manager);
   const skog = skogDiffuser(interior, [-1.085, 1.31, 2.951], rearLoader, deferDesk);
   const proof = flightProof(interior, p);
@@ -282,8 +289,10 @@ export function* buildStudioSteps(
     deferDesk(() => prepareCard(rearLoader));
   }
   const { unit: pointer, badge: mouseBadge } = mouse(interior, manager, mouseLight);
+  yield;
   const task = deskFixture(interior, p, [-0.981, 0.75, 0.01], loader);
   const control = remote(interior, manager, window.remoteRest);
+  yield;
   const { model: rocket, prepare: prepareRocket } = rocketModel(bench.unit, p, detailMounted);
   deferBench(() => prepareRocket(rearLoader));
   const groupPhoto = deskPhotoFrame(
@@ -295,6 +304,7 @@ export function* buildStudioSteps(
   const pencil = group(interior, 'Mitsubishi 9850 HB', [0.344, desk.top, 0.313]);
   pencil.rotation.y = Math.PI / 2 - 0.18;
   loadDisplayModel(pencil, '/media/models/mitsubishi-9850.glb', manager);
+  yield;
   const deskCamera = nikonZ8(interior, p, bridgePrint, manager);
   yield;
   const samplePrint = photoPrinter(
@@ -398,8 +408,9 @@ export function* buildStudioSteps(
     inspectedAtlas = undefined;
   }
   const { board, prints, setLocale: setBoardLocale } = personalArchive(interior, p, places, photo);
+  yield;
   const notes = projectNotebook(interior, p);
-
+  yield;
   const ceiling = ceilingFixture(interior);
 
   const targets: Target[] = [
@@ -945,6 +956,17 @@ export function* buildStudioSteps(
   performance.mark('studio-batch-end');
   yield;
   const zoneCuller = createZoneCuller();
+  const zoneRoots: Record<StudioZone, T.Object3D[]> = {
+    desk: [],
+    north: [],
+    'east-workshop': [],
+    'south-rear': [],
+  };
+  const registerZoneNode = (zone: StudioZone, node: T.Object3D | null | undefined) => {
+    if (!node) return;
+    zoneRoots[zone].push(node);
+    zoneCuller.register(zone, node);
+  };
   // Keep architecture (walls/floor/ceiling/window/lights) always active; tag 4 spatial zones.
   for (const node of [
     interior.getObjectByName('Joiner-built writing desk'),
@@ -968,14 +990,14 @@ export function* buildStudioSteps(
     pencil,
     notes,
   ])
-    zoneCuller.register('desk', node);
+    registerZoneNode('desk', node);
   for (const node of [
     bookcase,
     atlasFrame.frame,
     board,
     interior.getObjectByName('Narrow storage cabinet'),
   ])
-    zoneCuller.register('north', node);
+    registerZoneNode('north', node);
   for (const node of [
     bench.unit,
     bench.boardLight.unit,
@@ -989,8 +1011,78 @@ export function* buildStudioSteps(
     bench.stool,
     printer.unit,
   ])
-    zoneCuller.register('east-workshop', node);
-  for (const node of [rearWall, floorLamp.unit, skog]) zoneCuller.register('south-rear', node);
+    registerZoneNode('east-workshop', node);
+  for (const node of [rearWall, floorLamp.unit, skog]) registerZoneNode('south-rear', node);
+  const pegboard = bench.unit.getObjectByName('Oak edged workshop pegboard');
+  const pegboardShellChildren = new Set<T.Object3D>(pegboard?.children ?? []);
+  const benchShellChildren = new Set<T.Object3D>(bench.unit.children);
+  const isVitrineDeferredMount = (child: T.Object3D) =>
+    child.name.endsWith(' · cabinet mount') ||
+    child.name === 'Photographic film and mounted transparencies';
+  const vitrineShellChildren = new Set<T.Object3D>(
+    vitrine.unit.children.filter((child) => !isVitrineDeferredMount(child)),
+  );
+  const deskChair = interior.getObjectByName('Desk task chair');
+  const selphyPrinter =
+    samplePrint.parent && samplePrint.parent !== bench.unit ? samplePrint.parent : samplePrint;
+  const deferredPropRoots: Record<'east-workshop' | 'south-rear', T.Object3D[]> = {
+    'east-workshop': [
+      bench.boardLight.unit,
+      bench.pliers,
+      bench.tray,
+      bench.electronics,
+      rocket,
+      selphyPrinter,
+      bench.stool,
+      printer.unit,
+    ],
+    'south-rear': [
+      fieldGear.zone,
+      ...vitrine.unit.children.filter(isVitrineDeferredMount),
+      skog,
+      ...(deskChair ? [deskChair] : []),
+    ],
+  };
+  const collectDynamicDeferred = (
+    parent: T.Object3D | null | undefined,
+    shellChildren: ReadonlySet<T.Object3D>,
+  ) => {
+    if (!parent) return [] as T.Object3D[];
+    const added: T.Object3D[] = [];
+    for (let i = 0; i < parent.children.length; i++) {
+      const child = parent.children[i];
+      if (!shellChildren.has(child) && child.userData.studioBatched !== true) {
+        added.push(child);
+      }
+    }
+    return added;
+  };
+  const getDeferredPropRoots = (zone: 'east-workshop' | 'south-rear'): T.Object3D[] => {
+    if (zone === 'east-workshop') {
+      return [
+        ...new Set([
+          ...deferredPropRoots['east-workshop'],
+          ...collectDynamicDeferred(pegboard, pegboardShellChildren),
+          ...collectDynamicDeferred(bench.unit, benchShellChildren),
+        ]),
+      ];
+    }
+    return [
+      ...new Set([
+        ...deferredPropRoots['south-rear'],
+        ...collectDynamicDeferred(vitrine.unit, vitrineShellChildren),
+      ]),
+    ];
+  };
+  const deferredPropZoneOf = (object: T.Object3D): 'east-workshop' | 'south-rear' | undefined => {
+    const eastRoots = new Set(getDeferredPropRoots('east-workshop'));
+    const southRoots = new Set(getDeferredPropRoots('south-rear'));
+    for (let cursor: T.Object3D | null = object; cursor; cursor = cursor.parent) {
+      if (eastRoots.has(cursor)) return 'east-workshop';
+      if (southRoots.has(cursor)) return 'south-rear';
+    }
+    return undefined;
+  };
   const hemisphere = new T.HemisphereLight('#dce7f0', '#a89883', 0.25);
   const { wall, z0, z1, y0, y1 } = windowOpening;
   const aperture = new T.SpotLight('#c6dfef', 0, 7.2, Math.PI * 0.46, 0.92, 1.25);
@@ -1109,6 +1201,10 @@ export function* buildStudioSteps(
     gearWall: fieldGear.zone,
     pickRoots: [interior, window.unit],
     zoneCuller,
+    zoneRoots,
+    deferredPropRoots,
+    getDeferredPropRoots,
+    deferredPropZoneOf,
     requestShadowUpdate,
     preloadFixtureReflections() {
       return Promise.all([floorLamp.preload(), fieldGear.preloadReflections()]).then(() => {});
@@ -1144,6 +1240,7 @@ export function* buildStudioSteps(
     },
     rearAssets,
     rearReady: rear.ready,
+    rearAreaReady: rear.areaReady,
     prepareRear: rear.prepare,
     targets,
     byObject,

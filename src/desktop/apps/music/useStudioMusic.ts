@@ -12,7 +12,7 @@ type Analysis = {
   baseline: number;
 };
 
-export function useStudioMusic(enabled = true) {
+export function useStudioMusic(enabled = true, trackProgress = true) {
   const audio = useRef<HTMLAudioElement | null>(null);
   const position = useRef(0);
   const automatic = useRef(true);
@@ -46,7 +46,7 @@ export function useStudioMusic(enabled = true) {
       setElapsed(0);
       setDuration(0);
       setFailed(false);
-      player.src = assetUrl('/media/audio/music/' + tracks[next].file + '.mp3');
+      player.src = assetUrl('/media/audio/music/' + tracks[next].file + '.m4a');
     }
     if (document.hidden) return;
     void player.play().catch((error: DOMException) => {
@@ -138,14 +138,18 @@ export function useStudioMusic(enabled = true) {
       if (
         !automatic.current ||
         !player.paused ||
-        (event.target instanceof Element && event.target.closest('[data-music-control]'))
+        player.muted ||
+        (event.target instanceof Element &&
+          event.target.closest('[data-music-control], [data-audio-toggle]'))
       )
         return;
       play(position.current);
     };
     const activationEvents = ['pointerdown', 'pointerup', 'click', 'keydown'];
-    player.addEventListener('timeupdate', updateTime);
-    player.addEventListener('durationchange', updateDuration);
+    if (trackProgress) {
+      player.addEventListener('timeupdate', updateTime);
+      player.addEventListener('durationchange', updateDuration);
+    }
     player.addEventListener('playing', began);
     player.addEventListener('pause', stopped);
     player.addEventListener('ended', ended);
@@ -161,8 +165,10 @@ export function useStudioMusic(enabled = true) {
       if (context && context.state !== 'closed') void context.close();
       for (const event of activationEvents) window.removeEventListener(event, unlock, true);
       document.removeEventListener('visibilitychange', visibility);
-      player.removeEventListener('timeupdate', updateTime);
-      player.removeEventListener('durationchange', updateDuration);
+      if (trackProgress) {
+        player.removeEventListener('timeupdate', updateTime);
+        player.removeEventListener('durationchange', updateDuration);
+      }
       player.removeEventListener('playing', began);
       player.removeEventListener('pause', stopped);
       player.removeEventListener('ended', ended);
@@ -171,7 +177,7 @@ export function useStudioMusic(enabled = true) {
       player.removeAttribute('src');
       player.load();
     };
-  }, [enabled]);
+  }, [enabled, trackProgress]);
 
   return {
     index,
@@ -228,9 +234,14 @@ export function useStudioMusic(enabled = true) {
       setVolume(value);
     },
     toggleMute() {
-      if (!audio.current) return;
-      audio.current.muted = !audio.current.muted;
-      setMuted(audio.current.muted);
+      const next = audio.current ? !audio.current.muted : !muted;
+      if (audio.current) audio.current.muted = next;
+      setMuted(next);
+    },
+    resume() {
+      const player = audio.current;
+      if (!player || !player.paused) return;
+      play(position.current);
     },
     spectrum(output: Float32Array) {
       const player = audio.current,
