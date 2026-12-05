@@ -25,6 +25,7 @@ const mimeTypes = {
   '.bpk': 'application/octet-stream',
   '.glb': 'model/gltf-binary',
   '.gz': 'application/gzip',
+  '.m4a': 'audio/mp4',
   '.mp3': 'audio/mpeg',
   '.ogg': 'audio/ogg',
   '.txt': 'text/plain; charset=utf-8',

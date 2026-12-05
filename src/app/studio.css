@@ -203,22 +203,60 @@ button:disabled {
   opacity: 0.82;
 }
 .workbench-exit-button:focus-visible,
-.inspection-exit-touch:focus-visible {
+.inspection-exit-touch:focus-visible,
+.mobile-audio-toggle:focus-visible {
   outline: 2px solid #ffbe55;
   outline-offset: 2px;
+}
+.mobile-audio-toggle {
+  position: absolute;
+  bottom: max(18px, calc(env(safe-area-inset-bottom) + 14px));
+  left: max(16px, calc(env(safe-area-inset-left) + 12px));
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid #fff1d947;
+  border-radius: 999px;
+  background: #10191ee0;
+  color: #fff8e9;
+  box-shadow: 0 4px 18px #02060c66;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+.mobile-audio-toggle[aria-pressed='true'] {
+  color: #fff8e99e;
+  border-color: #fff1d92c;
+}
+.mobile-audio-toggle:active {
+  opacity: 0.82;
 }
 .studio[data-platform='mobile'] .object-caption,
 .studio[data-platform='mobile'] .workbench-exit-button {
   bottom: max(18px, calc(env(safe-area-inset-bottom) + 14px));
   transform: translateX(-50%);
 }
+.studio[data-platform='mobile'] .workbench-exit-button {
+  max-width: calc(
+    100% - 2 *
+      max(72px, calc(env(safe-area-inset-left) + 68px), calc(env(safe-area-inset-right) + 68px))
+  );
+}
 .studio[data-platform='mobile']:is([data-mode='inspect'], [data-mode='remote']) .object-caption {
   --bottom-inset: max(18px, calc(env(safe-area-inset-bottom) + 14px));
   --side-inset: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
-  max-width: min(440px, calc(100vw - 2 * var(--side-inset)));
+  --left-inset: max(72px, calc(env(safe-area-inset-left) + 68px));
+  max-width: min(440px, calc(100vw - var(--left-inset) - var(--side-inset)));
   transform: translate(
     clamp(
-      var(--side-inset),
+      var(--left-inset),
       calc(var(--item-center, 50vw) - 50%),
       calc(100vw - var(--side-inset) - 100%)
     ),
@@ -248,6 +286,10 @@ button:disabled {
   width: clamp(68px, 18vw, 88px);
 }
 @media (max-height: 460px) {
+  .studio[data-platform='mobile'] .mobile-audio-toggle {
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: max(16px, calc(env(safe-area-inset-left) + 12px));
+  }
   .studio[data-platform='mobile'] .studio-minimap {
     top: max(10px, env(safe-area-inset-top));
     right: max(12px, env(safe-area-inset-right));

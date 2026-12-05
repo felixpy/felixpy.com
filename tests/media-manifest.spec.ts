@@ -108,9 +108,9 @@ test('production build emits deterministic hashed media manifest and R2 immutabl
     expect(brotliDecompressSync(br!.body).equals(sampleRaw)).toBe(true);
     expect(
       prepareBrotliPayload(
-        'media/audio/music/the-murky-deep.aaaaaaaaaa.mp3',
+        'media/audio/music/the-murky-deep.aaaaaaaaaa.m4a',
         sampleRaw,
-        'audio/mpeg',
+        'audio/mp4',
       ),
     ).toBeNull();
     expect(

@@ -1,13 +1,15 @@
 import * as T from 'three';
-import { defaultStudioLoadingManager } from './asset-loading';
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { defaultStudioLoadingManager } from './asset-loading';
+import { createWorkerMeshoptDecoder } from './asset-worker-client';
 import { getOrCreateGltfKtx2Loader } from './ktx2-loader';
 import { packedBuffer } from './packed-buffer';
 import { zoneBundleIds, zoneBundlePath, zoneForModel, type ZoneBundleId } from './zone-bundles';
 
+const workerMeshoptDecoder = createWorkerMeshoptDecoder();
+
 function createGltfLoader(manager: T.LoadingManager): GLTFLoader {
-  const loader = new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
+  const loader = new GLTFLoader(manager).setMeshoptDecoder(workerMeshoptDecoder);
   const ktx2 = getOrCreateGltfKtx2Loader();
   if (ktx2) loader.setKTX2Loader(ktx2);
   return loader;
@@ -47,7 +49,7 @@ function loadZoneArchive(zone: ZoneBundleId, manager: T.LoadingManager): Promise
   const pending = (async (): Promise<ZoneArchive> => {
     const response = await fetch(url);
     const buffer = await packedBuffer(response);
-    await MeshoptDecoder.ready;
+    await workerMeshoptDecoder.ready;
     const loader = createGltfLoader(manager);
     const { scene } = await loader.parseAsync(buffer, T.LoaderUtils.extractUrlBase(bundlePath));
     const entries = new Map<string, T.Object3D>();
@@ -106,7 +108,7 @@ export function loadDisplayModel(
 ) {
   const { mark } = setup;
   async function loadStandalone(authoring: boolean): Promise<T.Group> {
-    await MeshoptDecoder.ready;
+    await workerMeshoptDecoder.ready;
     const loader = createGltfLoader(manager);
     const url = manager.resolveURL(authoring ? path : path + '.gz');
     const fetchStart = mark?.('fetch-start').startTime;

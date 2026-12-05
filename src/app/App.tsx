@@ -91,16 +91,21 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
     !deterministicReview && webGL && !contextLost,
     setEnvironment,
   );
-  const music = useStudioMusic(isDesktopSurface && (!webGL || ready));
+  const music = useStudioMusic(
+    (webGL && ready && !contextLost) || (isDesktopSurface && !webGL),
+    isDesktopSurface,
+  );
   const t = (en: string, zh: string) => local(environment.locale, en, zh);
   const [mode, setMode] = useState<Mode>('room');
-  useRainAudio(
+  const rainEligible =
     environment.weather === '雨' &&
-      environment.rainAudio &&
-      webGL &&
-      ready &&
-      !mobileProfileOpen &&
-      !contextLost,
+    environment.rainAudio &&
+    webGL &&
+    ready &&
+    !mobileProfileOpen &&
+    !contextLost;
+  const syncRainAudio = useRainAudio(
+    rainEligible && (platform.interaction.showKeyboardHints || !music.muted),
     mode === 'remote' || mode === 'window',
     environment.blinds,
   );
@@ -201,6 +206,16 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
   const handleExit = useCallback(() => {
     controls.current?.exit();
   }, []);
+  const handleToggleMobileAudio = () => {
+    const nextMuted = !music.muted;
+    music.toggleMute();
+    if (nextMuted) {
+      syncRainAudio(false);
+    } else {
+      music.resume();
+      if (rainEligible) syncRainAudio(true);
+    }
+  };
   function toggleLight(id: HomeLightId) {
     setEnvironment((current) => toggleHomeLight(current, id));
   }
@@ -328,8 +343,10 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
           locale={environment.locale}
           hint={hint}
           showKeyboardHints={platform.interaction.showKeyboardHints}
+          audioMuted={music.muted}
           hoverCueRef={hoverCue}
           objectCaptionRef={objectCaption}
+          onToggleAudio={handleToggleMobileAudio}
           onExit={handleExit}
         />
         {mode === 'inspect' && inspectionLink?.region && (
