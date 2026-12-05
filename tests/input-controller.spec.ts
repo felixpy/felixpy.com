@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import * as T from 'three';
 import {
   createStudioInputController,
+  isGrabCursorMode,
   PINCH_ZOOM_SCALE,
   type InputElementTarget,
   type InputWindowTarget,
@@ -100,6 +101,8 @@ function makeHarness(opts: {
     exited: 0,
     reset: 0,
     rearPrepared: 0,
+    inspectStarts: [] as Array<{ x: number; y: number }>,
+    inspectDrags: [] as Array<{ x: number; y: number }>,
   };
 
   const callbacks: StudioInputCallbacks = {
@@ -132,8 +135,8 @@ function makeHarness(opts: {
     onFirstTurn: () => {},
     onLookAround: (area, dx, dy) => calls.looked.push({ area, dx, dy }),
     onBookshelfPan: () => {},
-    onInspectStart: () => {},
-    onInspectDrag: () => {},
+    onInspectStart: (x, y) => calls.inspectStarts.push({ x, y }),
+    onInspectDrag: (x, y) => calls.inspectDrags.push({ x, y }),
     onCaseOrbit: () => {},
     onWindowPan: () => {},
     onZoom: (delta) => calls.zooms.push(delta),
@@ -272,6 +275,43 @@ test('mobile input disables hover raycasts and maps two-finger pinch cleanly wit
   element.dispatch('pointerdown', { pointerId: 12, button: 0, clientX: 100, clientY: 200 });
   element.dispatch('pointerup', { pointerId: 12, clientX: 101, clientY: 201 });
   expect(calls.opened).toEqual([sampleTarget]);
+
+  controller.dispose();
+});
+
+test('inspect mode exposes grab cursor helper and toggles grabbing cursor during model drag', () => {
+  for (const mode of ['room', 'bench', 'gear', 'bookshelf', 'inspect', 'case'] as const) {
+    expect(isGrabCursorMode(mode)).toBe(true);
+  }
+  for (const mode of [
+    'board',
+    'map',
+    'window',
+    'remote',
+    'computer',
+    'drawer',
+    'returning',
+  ] as const) {
+    expect(isGrabCursorMode(mode)).toBe(false);
+  }
+
+  const { element, calls, controller } = makeHarness({
+    enableHoverPick: true,
+    enablePinchZoom: false,
+    mode: 'inspect',
+  });
+
+  element.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 200, clientY: 300 });
+  expect(calls.inspectStarts).toEqual([{ x: 200, y: 300 }]);
+
+  element.dispatch('pointermove', { pointerId: 1, clientX: 240, clientY: 320 });
+  expect(calls.inspectDrags).toEqual([{ x: 240, y: 320 }]);
+  expect(element.style.cursor).toBe('grabbing');
+  expect(controller.isDragging()).toBe(true);
+
+  element.dispatch('pointerup', { pointerId: 1, clientX: 240, clientY: 320 });
+  expect(element.style.cursor).toBe('grab');
+  expect(controller.isDragging()).toBe(false);
 
   controller.dispose();
 });

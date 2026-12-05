@@ -23,7 +23,11 @@ import {
   viewFov,
   windowEye,
 } from './camera';
-import { createStudioInputController, type StudioInputController } from './input-controller';
+import {
+  createStudioInputController,
+  isGrabCursorMode,
+  type StudioInputController,
+} from './input-controller';
 import { display } from './hardware';
 import { phoneDisplay } from './development-phone';
 import { Finish, type FirstPicture, type ZoneGateHandlers } from './Finish';
@@ -412,6 +416,9 @@ function CameraRig(
     hover.current = undefined;
     hoverPickerRef.current?.cancelHover();
     mode.current = next;
+    if (!inputRef.current?.isDragging()) {
+      gl.domElement.style.cursor = isGrabCursorMode(next) ? 'grab' : '';
+    }
     const held = inspection.current?.target;
     const selected =
       next === 'inspect' && held?.type === 'inspect'
@@ -607,11 +614,7 @@ function CameraRig(
           if (mode.current === 'remote') live.current.onHint(text);
           else live.current.onHover(text, point);
         }
-        element.style.cursor = target
-          ? 'pointer'
-          : canLookAround(mode.current) || mode.current === 'bookshelf' || mode.current === 'case'
-            ? 'grab'
-            : '';
+        element.style.cursor = target ? 'pointer' : isGrabCursorMode(mode.current) ? 'grab' : '';
       },
       defer: (work) => {
         const run = () => {

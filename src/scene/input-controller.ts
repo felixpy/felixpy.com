@@ -15,6 +15,10 @@ export const PINCH_ZOOM_SCALE = 3.5;
 const lookKeys = new Set(['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
 const grabCursorModes = new Set<Mode>(['room', 'bench', 'gear', 'bookshelf', 'inspect', 'case']);
 
+export function isGrabCursorMode(mode: Mode): boolean {
+  return grabCursorModes.has(mode);
+}
+
 export interface InputElementTarget {
   readonly clientHeight: number;
   readonly style: { cursor: string };
@@ -114,7 +118,7 @@ export function createStudioInputController(options: StudioInputControllerOption
   let measuredFirstTurn = false;
 
   function idleCursor(): string {
-    return grabCursorModes.has(callbacks.getMode()) ? 'grab' : '';
+    return isGrabCursorMode(callbacks.getMode()) ? 'grab' : '';
   }
 
   function releaseCaptureSafe(pointerId: number) {
@@ -189,6 +193,7 @@ export function createStudioInputController(options: StudioInputControllerOption
       element.style.cursor = 'grabbing';
     } else if (mode === 'inspect') {
       callbacks.onInspectDrag(event.clientX, event.clientY, element.getBoundingClientRect());
+      element.style.cursor = 'grabbing';
     } else if (mode === 'case') {
       callbacks.onCaseOrbit(dx, dy);
       drag.x = event.clientX;
