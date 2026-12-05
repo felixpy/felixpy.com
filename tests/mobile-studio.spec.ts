@@ -408,6 +408,9 @@ test('mobile bench mode exposes a touch exit button and PhoneHome opens as a dis
   const benchBox = await benchExit.boundingBox();
   expect(benchBox!.width).toBeGreaterThanOrEqual(44);
   expect(benchBox!.height).toBeGreaterThanOrEqual(44);
+  const benchAudioBox = await page.locator('[data-audio-toggle]').boundingBox();
+  expect(benchAudioBox).not.toBeNull();
+  expect(benchAudioBox!.x + benchAudioBox!.width).toBeLessThan(benchBox!.x);
 
   await benchExit.click();
   await expect(studio).toHaveAttribute('data-mode', 'room');
@@ -451,6 +454,129 @@ test('mobile bench mode exposes a touch exit button and PhoneHome opens as a dis
   await expect(studio).toHaveAttribute('data-mode', 'room');
 
   expect(desktopRequests).toEqual([]);
+});
+
+test('mobile exposes a 44px sound toggle that mutes and unlocks m4a studio music and rain audio without legacy extensions @webgl', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const audioRequests: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/media/audio/')) audioRequests.push(request.url());
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'felix-studio-v1',
+      JSON.stringify({ reducedMotion: true, weather: '雨', rainAudio: true }),
+    );
+    const events: Array<{ type: 'play' | 'pause'; src: string; muted: boolean }> = [];
+    (window as unknown as { __audioEvents?: typeof events }).__audioEvents = events;
+    let unlocked = false;
+    window.addEventListener(
+      'click',
+      () => {
+        unlocked = true;
+      },
+      { capture: true, once: true },
+    );
+    const origPlay = HTMLMediaElement.prototype.play;
+    const origPause = HTMLMediaElement.prototype.pause;
+    HTMLMediaElement.prototype.play = async function () {
+      events.push({ type: 'play', src: this.src, muted: this.muted });
+      if (!unlocked) throw new DOMException('Audio requires a gesture', 'NotAllowedError');
+      return origPlay.call(this).catch(() => {});
+    };
+    HTMLMediaElement.prototype.pause = function () {
+      events.push({ type: 'pause', src: this.src, muted: this.muted });
+      return origPause.call(this);
+    };
+  });
+  await startMobileStudio(page);
+
+  const toggle = page.locator('[data-audio-toggle]');
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toHaveAttribute('aria-label', 'Mute studio audio');
+
+  const toggleBox = await toggle.boundingBox();
+  expect(toggleBox).not.toBeNull();
+  expect(toggleBox!.width).toBeGreaterThanOrEqual(44);
+  expect(toggleBox!.height).toBeGreaterThanOrEqual(44);
+  // Placed cleanly in the bottom-left corner safe area.
+  expect(toggleBox!.x).toBeGreaterThanOrEqual(12);
+  expect(toggleBox!.x).toBeLessThanOrEqual(32);
+  expect(toggleBox!.y).toBeGreaterThan(PORTRAIT.height / 2);
+  expect(toggleBox!.y + toggleBox!.height).toBeLessThanOrEqual(PORTRAIT.height);
+
+  const fpsBox = await page.locator('.fps-meter').boundingBox();
+  if (fpsBox) {
+    expect(toggleBox!.y).toBeGreaterThanOrEqual(fpsBox.y + fpsBox.height);
+  }
+  const minimapBox = await page.locator('.studio-minimap').boundingBox();
+  if (minimapBox) {
+    expect(toggleBox!.x + toggleBox!.width).toBeLessThanOrEqual(minimapBox.x);
+    expect(toggleBox!.y).toBeGreaterThanOrEqual(minimapBox.y + minimapBox.height);
+  }
+
+  // First tap mutes studio audio without triggering unmuted playback.
+  await page.evaluate(() => {
+    const list = (window as unknown as { __audioEvents?: unknown[] }).__audioEvents;
+    if (list) list.length = 0;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle).toHaveAttribute('aria-label', 'Unmute studio audio');
+  const muteEvents = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __audioEvents?: Array<{ type: 'play' | 'pause'; src: string; muted: boolean }>;
+        }
+      ).__audioEvents ?? [],
+  );
+  expect(muteEvents.filter((entry) => entry.type === 'play')).toEqual([]);
+
+  // Second tap unmutes and synchronously starts both .m4a music and rain audio.
+  await page.evaluate(() => {
+    const list = (window as unknown as { __audioEvents?: unknown[] }).__audioEvents;
+    if (list) list.length = 0;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toHaveAttribute('aria-label', 'Mute studio audio');
+
+  const events = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __audioEvents?: Array<{ type: 'play' | 'pause'; src: string; muted: boolean }>;
+        }
+      ).__audioEvents ?? [],
+  );
+  expect(
+    events.some(
+      (entry) =>
+        entry.type === 'play' &&
+        entry.src.includes('/media/audio/music/') &&
+        entry.src.endsWith('.m4a') &&
+        !entry.muted,
+    ),
+  ).toBe(true);
+  expect(
+    events.some(
+      (entry) =>
+        entry.type === 'play' &&
+        entry.src.includes('/media/audio/ambience/rain-window') &&
+        entry.src.endsWith('.m4a'),
+    ),
+  ).toBe(true);
+  expect(audioRequests.some((url) => /\.(ogg|mp3)(?:$|\?)/i.test(url))).toBe(false);
+
+  // Computer mode keeps the mobile profile overlay completely clean.
+  await openComputerOverlay(page);
+  await expect(toggle).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(toggle).toBeVisible();
 });
 
 test('webglcontextlost on mobile falls back gracefully to the 2D profile @webgl', async ({

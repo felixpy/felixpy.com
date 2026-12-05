@@ -1,6 +1,39 @@
 import * as T from 'three';
+import {
+  consumePredecodedPmrem,
+  decodePmremInWorker,
+  inflateGzipFallback,
+  type DecodedPmremMip,
+  type DecodedPmremPayload,
+} from './asset-worker-client';
 
-export function decodePmrem(buffer: ArrayBuffer): T.CompressedCubeTexture {
+function buildPmremTexture(payload: DecodedPmremPayload): T.CompressedCubeTexture {
+  const images = payload.faces.map((mipmaps) => ({
+    isCompressedTexture: true,
+    mipmaps,
+    width: payload.baseSize,
+    height: payload.baseSize,
+  }));
+  const cube = new T.CompressedCubeTexture(
+    images as unknown as T.CompressedTexture[],
+    T.RGBAFormat as unknown as T.CompressedPixelFormat,
+    T.HalfFloatType,
+  );
+  cube.name = 'PMREM';
+  cube.colorSpace = T.LinearSRGBColorSpace;
+  cube.mapping = T.CubeReflectionMapping;
+  cube.minFilter = T.LinearMipmapLinearFilter;
+  cube.magFilter = T.LinearFilter;
+  cube.generateMipmaps = false;
+  cube.flipY = false;
+  const internal = cube as unknown as { isPMREMTexture: boolean; isRenderTargetTexture: boolean };
+  internal.isPMREMTexture = true;
+  internal.isRenderTargetTexture = true;
+  cube.needsUpdate = true;
+  return cube;
+}
+
+function decodePmremPayloadSync(buffer: ArrayBuffer): DecodedPmremPayload {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   if (
@@ -14,10 +47,7 @@ export function decodePmrem(buffer: ArrayBuffer): T.CompressedCubeTexture {
   }
   const baseSize = view.getUint16(4, true);
   const mipCount = view.getUint16(6, true);
-  const faceMips: Array<Array<{ data: Uint16Array; width: number; height: number }>> = Array.from(
-    { length: 6 },
-    () => [],
-  );
+  const faces: DecodedPmremMip[][] = Array.from({ length: 6 }, () => []);
   const alphaHalf = T.DataUtils.toHalfFloat(1);
   let offset = 12;
   for (let m = 0; m < mipCount; m++) {
@@ -47,30 +77,26 @@ export function decodePmrem(buffer: ArrayBuffer): T.CompressedCubeTexture {
         }
         half[j + 3] = alphaHalf;
       }
-      faceMips[face].push({ data: half, width: dim, height: dim });
+      faces[face].push({ data: half, width: dim, height: dim });
     }
   }
-  const images = faceMips.map((mipmaps) => ({
-    isCompressedTexture: true,
-    mipmaps,
-    width: baseSize,
-    height: baseSize,
-  }));
-  const cube = new T.CompressedCubeTexture(
-    images as unknown as T.CompressedTexture[],
-    T.RGBAFormat as unknown as T.CompressedPixelFormat,
-    T.HalfFloatType,
-  );
-  cube.name = 'PMREM';
-  cube.colorSpace = T.LinearSRGBColorSpace;
-  cube.mapping = T.CubeReflectionMapping;
-  cube.minFilter = T.LinearMipmapLinearFilter;
-  cube.magFilter = T.LinearFilter;
-  cube.generateMipmaps = false;
-  cube.flipY = false;
-  const internal = cube as unknown as { isPMREMTexture: boolean; isRenderTargetTexture: boolean };
-  internal.isPMREMTexture = true;
-  internal.isRenderTargetTexture = true;
-  cube.needsUpdate = true;
-  return cube;
+  return { baseSize, mipCount, faces };
+}
+
+export function decodePmrem(buffer: ArrayBuffer): T.CompressedCubeTexture {
+  const predecoded = consumePredecodedPmrem(buffer);
+  if (predecoded) return buildPmremTexture(predecoded);
+  return buildPmremTexture(decodePmremPayloadSync(buffer));
+}
+
+export async function decodePmremAsync(
+  buffer: ArrayBuffer,
+  options?: { transfer?: boolean },
+): Promise<T.CompressedCubeTexture> {
+  const predecoded = consumePredecodedPmrem(buffer);
+  if (predecoded) return buildPmremTexture(predecoded);
+  const workerPayload = await decodePmremInWorker(buffer, options);
+  if (workerPayload) return buildPmremTexture(workerPayload);
+  const raw = await inflateGzipFallback(buffer);
+  return buildPmremTexture(decodePmremPayloadSync(raw));
 }

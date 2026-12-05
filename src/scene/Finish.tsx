@@ -1,18 +1,38 @@
 import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
-import { DepthTexture, HalfFloatType, Vector4, WebGLRenderTarget, type Object3D } from 'three';
+import {
+  DepthTexture,
+  HalfFloatType,
+  Vector4,
+  WebGLRenderTarget,
+  type Object3D,
+  type Texture,
+} from 'three';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import type { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { RoomLook } from '../app/environment';
 import { detectGraphicsProfile, type GraphicsTier } from '../app/graphics-device';
+import type { ZoneCuller } from './engine';
 import { roomColorGrade } from './room-color-grade';
-import { roomWarmup } from './room-warmup';
+import { roomWarmup, type PrewarmZoneSweep, type ProgressivePrewarmScheduler } from './room-warmup';
 import { roomOcclusion } from './room-occlusion';
 import { roomFirstFrame } from './room-first-frame';
 import { roomDepthPrefill } from './room-depth-prefill';
 import { roomSkyClear } from './room-sky-clear';
 
 export type FirstPicture = 'loading' | 'interactive' | 'preparing' | 'drawn';
+
+export type ZoneGateHandlers = {
+  unlock: (zone: PrewarmZoneSweep) => void;
+  reapplyRemaining: () => void;
+  onZoneWarmed: (zone: PrewarmZoneSweep) => void;
+};
+
+const SWEEP_ZONE_YAWS: Record<PrewarmZoneSweep, number> = {
+  'east-workshop': -Math.PI / 2,
+  'south-rear': Math.PI,
+  'west-window': Math.PI / 2,
+};
 
 function occlusionWarmup(occlusion?: GTAOPass) {
   return occlusion
@@ -42,9 +62,16 @@ export function Finish({
   interacting,
   cssGrade = false,
   fullPrewarm = false,
+  progressivePrewarm = false,
   earlyPrewarmReady,
   assetsReady,
   forceAllZones,
+  prewarmScheduler,
+  pendingBgTextures,
+  pendingScanSubtrees,
+  zoneCuller,
+  forcedZonesRef,
+  zoneGateHandlers,
   onPrewarmProgress,
   onPrewarmDone,
   paused = false,
@@ -69,9 +96,16 @@ export function Finish({
   interacting: RefObject<boolean>;
   cssGrade?: boolean;
   fullPrewarm?: boolean;
+  progressivePrewarm?: boolean;
   earlyPrewarmReady?: RefObject<boolean>;
   assetsReady?: RefObject<boolean>;
   forceAllZones?: RefObject<boolean>;
+  prewarmScheduler?: RefObject<ProgressivePrewarmScheduler | null>;
+  pendingBgTextures?: RefObject<Texture[]>;
+  pendingScanSubtrees?: RefObject<Object3D[]>;
+  zoneCuller?: ZoneCuller;
+  forcedZonesRef?: RefObject<readonly ('desk' | 'north' | 'east-workshop' | 'south-rear')[]>;
+  zoneGateHandlers?: RefObject<ZoneGateHandlers | null>;
   onPrewarmProgress?: (ratio: number, status: string) => void;
   onPrewarmDone?: () => void;
   paused?: boolean;
@@ -141,13 +175,14 @@ export function Finish({
   > | null>(null);
   const shaders = useRef<'cold' | 'pending' | 'ready'>('cold');
   const previewNext = useRef(true);
-  const prewarmStage = useRef<'waiting' | 'compiling' | 'uploading' | 'sweeping' | 'done'>(
-    'waiting',
-  );
+  const prewarmStage = useRef<
+    'waiting' | 'compiling' | 'uploading' | 'sweeping' | 'shadow-warm' | 'drawing-p0' | 'done'
+  >('waiting');
   const earlyWarmStarted = useRef(false);
   const earlyLastScan = useRef(0);
   const uploadsDone = useRef(false);
   const sweepStep = useRef(0);
+  const bgCompleteMarked = useRef(false);
   const savedViewport = useRef(new Vector4());
   const savedScissor = useRef(new Vector4());
   const preparation = useRef<ReturnType<typeof roomWarmup> | null>(null);
@@ -277,6 +312,159 @@ export function Finish({
   useFrame(({ clock }, delta) => {
     if (document.hidden || paused) return;
     const active = pipeline.current;
+    const renderSceneFrame = (skipGrade = false) => {
+      if (!active) {
+        gl.render(scene, camera);
+        if (!useCssGrade && !skipGrade) {
+          grade.select(look);
+          grade.gradeScreen(gl);
+        }
+      } else {
+        grade.select(look);
+        const { beauty, composite, occlusion, output, drawBeauty } = active;
+        const color = composite ?? beauty;
+        gl.setRenderTarget(beauty);
+        if (drawBeauty) drawBeauty(gl, camera);
+        else gl.render(scene, camera);
+        if (!skipGrade) {
+          occlusion.render(gl, color, beauty, delta, false);
+          output.render(gl, beauty, color, delta, false);
+        }
+      }
+    };
+    const runTinySweep = (yaw: number, zone?: PrewarmZoneSweep, suppressShadows = false) => {
+      const savedX = camera.rotation.x;
+      const savedY = camera.rotation.y;
+      const savedZ = camera.rotation.z;
+      const savedOrder = camera.rotation.order;
+      const perspective = 'fov' in camera && typeof camera.fov === 'number' ? camera : null;
+      const savedFov = perspective?.fov;
+      const savedShadowNeedsUpdate = gl.shadowMap.needsUpdate;
+      const savedScissorTest = gl.getScissorTest();
+      gl.getViewport(savedViewport.current);
+      gl.getScissor(savedScissor.current);
+      try {
+        if (suppressShadows) gl.shadowMap.needsUpdate = false;
+        const sweepSize = Math.max(1, Math.round(64 / gl.getPixelRatio()));
+        gl.setViewport(0, 0, sweepSize, sweepSize);
+        gl.setScissor(0, 0, sweepSize, sweepSize);
+        gl.setScissorTest(true);
+        if (perspective) {
+          perspective.fov = 100;
+          perspective.updateProjectionMatrix();
+        }
+        camera.rotation.set(0, yaw, 0, 'YXZ');
+        camera.updateMatrixWorld(true);
+        if (zone && zoneCuller) {
+          zoneCuller.update(camera, {
+            forceAll: false,
+            forceZones: zone === 'west-window' ? [] : [zone],
+          });
+          zoneGateHandlers?.current?.reapplyRemaining();
+        }
+        renderSceneFrame(true);
+      } finally {
+        camera.rotation.set(savedX, savedY, savedZ, savedOrder);
+        if (perspective && savedFov !== undefined) {
+          perspective.fov = savedFov;
+          perspective.updateProjectionMatrix();
+        }
+        camera.updateMatrixWorld(true);
+        if (zone && zoneCuller) {
+          zoneCuller.update(camera, {
+            forceAll: false,
+            forceZones: forcedZonesRef?.current,
+          });
+          zoneGateHandlers?.current?.reapplyRemaining();
+        }
+        gl.setViewport(savedViewport.current);
+        gl.setScissor(savedScissor.current);
+        gl.setScissorTest(savedScissorTest);
+        if (suppressShadows) gl.shadowMap.needsUpdate = savedShadowNeedsUpdate;
+      }
+    };
+    if (progressivePrewarm && firstPicture.current !== 'drawn') {
+      if (prewarmStage.current === 'waiting') {
+        if (!assetsReady?.current) {
+          return;
+        }
+        prewarmStage.current = 'compiling';
+        uploadsDone.current = false;
+        const pending =
+          preparation.current ??
+          roomWarmup(gl, scene, camera, undefined, undefined, undefined, keepPreviewPrograms);
+        preparation.current = pending;
+        scannedRevision.current = detailRevision.current;
+        performance.mark('studio-room-shader-warm-start');
+        onPrewarmProgress?.(0.55, 'Compiling desk shaders...');
+        const onCompileDone = () => {
+          if (preparation.current !== pending) return;
+          performance.mark('studio-room-shader-warm-end');
+          shaders.current = 'ready';
+          if (uploadsDone.current) {
+            prewarmStage.current = gl.shadowMap.enabled ? 'shadow-warm' : 'drawing-p0';
+            onPrewarmProgress?.(0.95, 'Rendering studio view...');
+          } else {
+            prewarmStage.current = 'uploading';
+            onPrewarmProgress?.(0.8, 'Uploading desk textures...');
+          }
+        };
+        void pending
+          .compileVisible(
+            active?.beauty ?? null,
+            (ratio) => {
+              if (preparation.current === pending)
+                onPrewarmProgress?.(0.55 + ratio * 0.25, 'Compiling desk shaders...');
+            },
+            { includeNonExcludedVisible: true },
+          )
+          .then(onCompileDone, onCompileDone);
+        return;
+      }
+      if (prewarmStage.current === 'compiling') {
+        if (!uploadsDone.current && preparation.current) {
+          const result = preparation.current.uploadFrontBudget(4, 3);
+          uploadsDone.current = result.done;
+        }
+        return;
+      }
+      if (prewarmStage.current === 'uploading') {
+        const result = preparation.current?.uploadFrontBudget(6, 16) ?? {
+          done: true,
+          remaining: 0,
+          total: 1,
+          uploaded: 0,
+        };
+        const uploaded = 1 - result.remaining / result.total;
+        onPrewarmProgress?.(0.8 + uploaded * 0.14, 'Uploading desk textures...');
+        if (result.done) {
+          uploadsDone.current = true;
+          prewarmStage.current = gl.shadowMap.enabled ? 'shadow-warm' : 'drawing-p0';
+          onPrewarmProgress?.(0.95, 'Rendering studio view...');
+        }
+        return;
+      }
+      if (prewarmStage.current === 'shadow-warm') {
+        gl.shadowMap.needsUpdate = true;
+        runTinySweep(camera.rotation.y);
+        prewarmStage.current = 'drawing-p0';
+        onPrewarmProgress?.(0.98, 'Rendering studio view...');
+        return;
+      }
+      if (prewarmStage.current === 'drawing-p0') {
+        performance.mark('studio-room-full-draw-start');
+        renderSceneFrame(false);
+        firstPicture.current = 'drawn';
+        prewarmStage.current = 'done';
+        if (!simpleLow) firstFrame.dispose();
+        performance.mark('studio-room-shaded');
+        onPrewarmProgress?.(1, 'Ready');
+        onPrewarmDone?.();
+        onInteractive();
+        return;
+      }
+      return;
+    }
     if (fullPrewarm && firstPicture.current !== 'drawn') {
       if (prewarmStage.current === 'waiting') {
         if (!assetsReady?.current) {
@@ -361,65 +549,9 @@ export function Finish({
       if (prewarmStage.current === 'sweeping') {
         const step = sweepStep.current;
         const sweepYaws = [-Math.PI / 2, Math.PI, Math.PI / 2];
-        const renderSceneFrame = (skipGrade = false) => {
-          if (!active) {
-            gl.render(scene, camera);
-            if (!useCssGrade && !skipGrade) {
-              grade.select(look);
-              grade.gradeScreen(gl);
-            }
-          } else {
-            grade.select(look);
-            const { beauty, composite, occlusion, output, drawBeauty } = active;
-            const color = composite ?? beauty;
-            gl.setRenderTarget(beauty);
-            if (drawBeauty) drawBeauty(gl, camera);
-            else gl.render(scene, camera);
-            occlusion.render(gl, color, beauty, delta, false);
-            output.render(gl, beauty, color, delta, false);
-          }
-        };
         if (step < sweepYaws.length) {
           if (step === 0) gl.shadowMap.needsUpdate = true;
-          const savedX = camera.rotation.x;
-          const savedY = camera.rotation.y;
-          const savedZ = camera.rotation.z;
-          const savedOrder = camera.rotation.order;
-          const perspective = 'fov' in camera && typeof camera.fov === 'number' ? camera : null;
-          const savedFov = perspective?.fov;
-          const useTinySweep = !active;
-          const savedScissorTest = useTinySweep ? gl.getScissorTest() : false;
-          if (useTinySweep) {
-            gl.getViewport(savedViewport.current);
-            gl.getScissor(savedScissor.current);
-          }
-          try {
-            if (useTinySweep) {
-              const sweepSize = Math.max(1, Math.round(64 / gl.getPixelRatio()));
-              gl.setViewport(0, 0, sweepSize, sweepSize);
-              gl.setScissor(0, 0, sweepSize, sweepSize);
-              gl.setScissorTest(true);
-            }
-            if (perspective) {
-              perspective.fov = 100;
-              perspective.updateProjectionMatrix();
-            }
-            camera.rotation.set(0, sweepYaws[step], 0, 'YXZ');
-            camera.updateMatrixWorld(true);
-            renderSceneFrame(true);
-          } finally {
-            camera.rotation.set(savedX, savedY, savedZ, savedOrder);
-            if (perspective && savedFov !== undefined) {
-              perspective.fov = savedFov;
-              perspective.updateProjectionMatrix();
-            }
-            camera.updateMatrixWorld(true);
-            if (useTinySweep) {
-              gl.setViewport(savedViewport.current);
-              gl.setScissor(savedScissor.current);
-              gl.setScissorTest(savedScissorTest);
-            }
-          }
+          runTinySweep(sweepYaws[step]);
           sweepStep.current = step + 1;
           if (step === sweepYaws.length - 1 && forceAllZones) forceAllZones.current = false;
           onPrewarmProgress?.(0.92 + step * 0.03, 'Warming up lighting & views...');
@@ -465,8 +597,11 @@ export function Finish({
     const interactionChanged = wasInteracting.current !== isInteracting;
     if (interactionChanged) wasInteracting.current = isInteracting;
     const hasIdleCap = idleFpsCap !== null && idleFpsCap > 0;
+    const prewarmingBg =
+      progressivePrewarm && Boolean(prewarmScheduler?.current) && !bgCompleteMarked.current;
     if (
       hasIdleCap &&
+      !prewarmingBg &&
       firstPicture.current === 'drawn' &&
       !isInteracting &&
       !lookChanged &&
@@ -610,11 +745,71 @@ export function Finish({
     }
     const drawn = firstPicture.current === 'drawn';
     if (preparation.current && drawn) {
-      if (scannedRevision.current !== detailRevision.current) {
-        preparation.current.scan();
-        scannedRevision.current = detailRevision.current;
+      if (progressivePrewarm && prewarmScheduler?.current) {
+        const scheduler = prewarmScheduler.current;
+        const canRun = scheduler.canRunBackgroundWork(isInteracting, paused);
+        const canRunBg = !inComputer && canRun;
+        if (canRunBg) {
+          const idleDeadline = performance.now() + 6;
+          const queuedTextures = pendingBgTextures?.current;
+          if (queuedTextures?.length) {
+            for (let i = 0; i < queuedTextures.length; i++) {
+              preparation.current.enqueueTexture(queuedTextures[i]);
+            }
+            queuedTextures.length = 0;
+          }
+          const queuedSubtrees = pendingScanSubtrees?.current;
+          const drainSubtrees = () => {
+            if (!queuedSubtrees?.length || !preparation.current) return;
+            while (queuedSubtrees.length && performance.now() < idleDeadline) {
+              preparation.current.scanSubtree(queuedSubtrees.shift()!);
+            }
+            if (!queuedSubtrees.length) scannedRevision.current = detailRevision.current;
+          };
+          drainSubtrees();
+          if (!queuedSubtrees?.length && scannedRevision.current !== detailRevision.current) {
+            preparation.current.scan();
+            scannedRevision.current = detailRevision.current;
+          }
+          const taskBudget = Math.min(5, idleDeadline - performance.now());
+          if (taskBudget > 0.25) {
+            const ran = scheduler.runIdleSlice(isInteracting, paused, {
+              maxTasks: 8,
+              budgetMs: taskBudget,
+            });
+            if (ran > 0) drainSubtrees();
+          }
+          const parallel = gl.extensions.has('KHR_parallel_shader_compile');
+          const texBudget = Math.max(1, Math.min(5, idleDeadline - performance.now()));
+          const idleResult = preparation.current.stepIdle(active?.beauty ?? null, {
+            paused: false,
+            maxCompileBatch: parallel ? 12 : 2,
+            maxTextures: 24,
+            textureBudgetMs: texBudget,
+          });
+          let swept = false;
+          if (idleResult.gpuReadyForZone && !(queuedSubtrees && queuedSubtrees.length > 0)) {
+            const sweepZone = scheduler.nextZoneSweep(isInteracting, paused, true);
+            if (sweepZone) {
+              zoneGateHandlers?.current?.unlock(sweepZone);
+              runTinySweep(SWEEP_ZONE_YAWS[sweepZone], sweepZone, true);
+              zoneGateHandlers?.current?.onZoneWarmed(sweepZone);
+              performance.mark(`studio-room-zone-${sweepZone}-ready`);
+              swept = true;
+            }
+          }
+          if (!bgCompleteMarked.current && scheduler.checkComplete(idleResult.idleDone && !swept)) {
+            bgCompleteMarked.current = true;
+            performance.mark('studio-room-bg-prewarm-ready');
+          }
+        }
+      } else {
+        if (scannedRevision.current !== detailRevision.current) {
+          preparation.current.scan();
+          scannedRevision.current = detailRevision.current;
+        }
+        if (!pacing) preparation.current.step(active?.beauty ?? null, isInteracting);
       }
-      if (!pacing) preparation.current.step(active?.beauty ?? null, isInteracting);
     }
     if (firstPicture.current === 'preparing') {
       const parallel = gl.extensions.has('KHR_parallel_shader_compile');

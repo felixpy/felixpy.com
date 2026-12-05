@@ -1,6 +1,7 @@
 import { assetUrl } from '../app/asset-url';
-import { packedBuffer } from './packed-buffer';
-import { partLibraryPath, unpackParts, type PartLibrary } from './blender-parts';
+import { unpackBpkBuffer } from './asset-worker-client';
+import { partLibraryPath, type PartLibrary } from './blender-parts';
+import { readResponseBuffer } from './packed-buffer';
 
 const loaded = new Map<string, Promise<void>>();
 const readyCollections = new Set<PartLibrary>();
@@ -12,11 +13,10 @@ async function readParts(collection: PartLibrary) {
   mark('fetch-start');
   const response = await fetch(assetUrl(partLibraryPath(collection)));
   mark('fetch-headers');
-  const buffer = await packedBuffer(response);
-  mark('inflate-end');
-
+  const raw = await readResponseBuffer(response);
   mark('unpack-start');
-  const restored = unpackParts(buffer);
+  const restored = await unpackBpkBuffer(raw);
+  mark('inflate-end');
   mark('unpack-end');
   for (const [name, bytes] of restored) parts.set(name, bytes);
   readyCollections.add(collection);
