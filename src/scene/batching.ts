@@ -70,6 +70,8 @@ export function batchMeshes(root: T.Object3D, movable: ReadonlySet<T.Object3D>, 
         child.onAfterRender !== T.Object3D.prototype.onAfterRender ||
         Array.isArray(child.material) ||
         child.material.transparent ||
+        !child.material.visible ||
+        child.userData.studioNoBatch === true ||
         child.children.length
       )
         continue;

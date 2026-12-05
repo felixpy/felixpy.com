@@ -139,14 +139,15 @@ export function roomPicking(roots: T.Object3D[], defer?: (work: () => void) => v
     objects = [];
     surfaces = [];
     exceptions = [];
-    function collect(object: T.Object3D) {
+    function watchNode(object: T.Object3D) {
       previousListeners.delete(object);
       if (!listeners.has(object)) {
         object.addEventListener('childadded', markDirty);
         object.addEventListener('childremoved', markDirty);
         listeners.add(object);
       }
-      if (!(object instanceof T.Mesh)) return;
+    }
+    function collectMesh(object: T.Mesh) {
       const index = objects.push(object) - 1;
       const surface = currentSurface(object);
       if (!surface) {
@@ -174,8 +175,15 @@ export function roomPicking(roots: T.Object3D[], defer?: (work: () => void) => v
       do {
         const node = stack.pop();
         if (!node) break;
-        collect(node);
-        for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+        if (node.userData.studioNoPick === true) continue;
+        watchNode(node);
+        const proxy = node.userData.studioPickProxy;
+        if (proxy instanceof T.Mesh) {
+          if (proxy.userData.studioNoPick !== true) collectMesh(proxy);
+        } else {
+          if (node instanceof T.Mesh) collectMesh(node);
+          for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+        }
         count++;
       } while (!defer || (count < 512 && performance.now() < deadline));
       if (stack.length && defer) {
@@ -273,9 +281,16 @@ export function roomPicking(roots: T.Object3D[], defer?: (work: () => void) => v
         }
       } else candidate(node.index!);
     }
-    held?.traverseVisible((object) => {
-      if (object instanceof T.Mesh) hit(object, -1);
-    });
+    if (held) {
+      const proxy = held.userData.studioPickProxy;
+      if (proxy instanceof T.Mesh) {
+        if (proxy.visible && proxy.userData.studioNoPick !== true) hit(proxy, -1);
+      } else {
+        held.traverseVisible((object) => {
+          if (object instanceof T.Mesh && object.userData.studioNoPick !== true) hit(object, -1);
+        });
+      }
+    }
     if (indexed) {
       if (tree) visit(tree, distanceSquared(tree.bounds));
       for (const index of exceptions) candidate(index);
@@ -283,17 +298,24 @@ export function roomPicking(roots: T.Object3D[], defer?: (work: () => void) => v
       let index = 0;
       const pending: { mesh: T.Mesh; order: number; distance: number }[] = [];
       const native: { mesh: T.Mesh; order: number }[] = [];
+      function visitMesh(mesh: T.Mesh) {
+        const order = index++;
+        const surface = currentSurface(mesh);
+        if (surface) {
+          const distance = distanceSquared(surface.cluster.bounds);
+          if (distance !== Infinity && distance <= ray.far * ray.far)
+            pending.push({ mesh, order, distance });
+        } else native.push({ mesh, order });
+      }
       function walk(object: T.Object3D) {
-        if (!object.visible || object === held) return;
-        if (object instanceof T.Mesh) {
-          const order = index++;
-          const surface = currentSurface(object);
-          if (surface) {
-            const distance = distanceSquared(surface.cluster.bounds);
-            if (distance !== Infinity && distance <= ray.far * ray.far)
-              pending.push({ mesh: object, order, distance });
-          } else native.push({ mesh: object, order });
+        if (!object.visible || object === held || object.userData.studioNoPick === true) return;
+        const proxy = object.userData.studioPickProxy;
+        if (proxy instanceof T.Mesh) {
+          if (proxy.visible && proxy !== held && proxy.userData.studioNoPick !== true)
+            visitMesh(proxy);
+          return;
         }
+        if (object instanceof T.Mesh) visitMesh(object);
         for (const child of object.children) walk(child);
       }
       roots.forEach(walk);

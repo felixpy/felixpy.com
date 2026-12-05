@@ -61,7 +61,12 @@ export async function exportRoom(
   studio = editableBlindSlats(studio);
   if (objectName) studio.position.set(0, 0, 0);
   const tracks: T.KeyframeTrack[] = [];
+  const pickHelpers: T.Object3D[] = [];
   studio.traverse((child) => {
+    if (child.userData.studioPickHelper === true) {
+      pickHelpers.push(child);
+      return;
+    }
     if (
       (!authoring &&
         child instanceof T.InstancedMesh &&
@@ -103,6 +108,7 @@ export async function exportRoom(
     );
     tracks.push(new T.QuaternionKeyframeTrack(child.name + '.quaternion', times, quaternions));
   });
+  for (const helper of pickHelpers) helper.removeFromParent();
   if (!objectName) {
     for (const child of [...studio.children])
       if (child instanceof T.Light || child instanceof T.Mesh) studio.remove(child);
