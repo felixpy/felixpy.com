@@ -61,9 +61,9 @@ export function collectionVitrine(
     color: '#dff2eb',
     transparent: true,
     opacity: 0.026,
-    roughness: 0.16,
+    roughness: 0.06,
     metalness: 0,
-    envMapIntensity: 0.5,
+    envMapIntensity: 1.35,
     depthWrite: false,
   });
   glass.customProgramCacheKey = () => 'vitrine-glass';
@@ -71,8 +71,9 @@ export function collectionVitrine(
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
       `float grazing = 1.0 - abs(dot(normal, normalize(vViewPosition)));
-       diffuseColor.a = 0.009 + 0.080 * pow(grazing, 3.0);
-       outgoingLight = min(outgoingLight, vec3(0.86));
+       float fresnel = pow(grazing, 2.0);
+       diffuseColor.a = 0.022 + 0.24 * fresnel;
+       outgoingLight = min(outgoingLight + vec3(0.20, 0.28, 0.26) * fresnel, vec3(1.18));
        #include <opaque_fragment>`,
     );
   };
@@ -82,14 +83,16 @@ export function collectionVitrine(
     panel.castShadow = panel.receiveShadow = false;
     return panel;
   }
-  for (const x of [-w / 2 + 0.008, w / 2 - 0.008]) {
-    pane([0.005, 0.771, d - 0.008], [x, 0.903, 0.193]);
+  for (const s of [-1, 1]) {
+    const x = s * (w / 2 - 0.008);
+    pane([0.005, 0.746, 0.316], [x, 0.903, 0.195]);
     for (const z of [0.032, 0.358]) box(unit, [0.011, 0.772, 0.012], [x, 0.903, z], rails, 0.0015);
+    for (const y of [0.526, 1.28]) box(unit, [0.011, 0.009, 0.326], [x, y, 0.195], rails, 0.0015);
+    box(unit, [0.011, 0.01, 0.326], [x, 0.963, 0.195], rails, 0.0015);
+    box(unit, [0.024, 0.0068, 0.288], [s * 0.549, 0.9614, 0.185], rails, 0.001);
   }
   pane([w - 0.027, 0.006, d - 0.061], [0, 0.968, 0.185]);
-  box(unit, [w - 0.034, 0.004, 0.002], [0, 0.967, 0.331], edge, 0.0004);
-  for (const x of [-0.544, 0.544])
-    for (const z of [0.069, 0.303]) box(unit, [0.035, 0.008, 0.025], [x, 0.962, z], rails, 0.001);
+  box(unit, [w - 0.028, 0.0045, 0.002], [0, 0.9675, 0.331], edge, 0.0004);
   for (const [i, s] of [-1, 1].entries()) {
     const z = 0.35 + i * 0.009;
     pane([w / 2 + 0.006, 0.749, 0.004], [s * w * 0.245, 0.903, z]);
