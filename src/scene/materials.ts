@@ -84,17 +84,15 @@ export function materials(loader: T.TextureLoader) {
     normalMap: micro('camera-grip-normal'),
   });
   const wallMap = loadColor('/media/materials/plaster-surface.webp');
-  const wallNormal = micro('wall-micro-normal'),
-    wallRoughness = micro('wall-micro-roughness');
-  for (const tex of [wallMap, wallNormal, wallRoughness])
-    tex.wrapS = tex.wrapT = T.MirroredRepeatWrapping;
+  const wallNormal = micro('wall-micro-normal');
+  for (const tex of [wallMap, wallNormal]) tex.wrapS = tex.wrapT = T.RepeatWrapping;
   const wall = new T.MeshStandardMaterial({
     map: wallMap,
     color: new T.Color().setRGB(1.1, 1.14, 1.2),
-    roughness: 1,
-    roughnessMap: wallRoughness,
+    roughness: 0.93,
     normalMap: wallNormal,
-    normalScale: new T.Vector2(0.41, 0.41),
+    normalScale: new T.Vector2(0.22, 0.22),
+    envMapIntensity: 0.72,
     userData: { studioMatte: true },
   });
   const brush = micro('metal-brush-normal');
