@@ -110,3 +110,68 @@ test('early input can pick newly attached meshes before the idle index is ready'
   expect(picker.closest(ray)).toBe(insert);
   picker.dispose();
 });
+
+test('studioNoPick and studioPickProxy skip spinning children in indexed and deferred modes', () => {
+  for (const deferred of [false, true]) {
+    const root = new T.Group();
+    const tower = new T.Group();
+    tower.position.z = -4;
+    const rotor = new T.Group();
+    rotor.name = 'Fan rotor';
+    rotor.userData.studioNoPick = true;
+    const blades = new T.Mesh(new T.BoxGeometry(0.8, 0.8, 0.8), new T.MeshStandardMaterial());
+    let internalRaycasts = 0;
+    const nativeRaycast = T.Mesh.prototype.raycast;
+    blades.raycast = function (...args) {
+      internalRaycasts++;
+      return nativeRaycast.apply(this, args);
+    };
+    rotor.add(blades);
+    const interior = new T.Mesh(new T.BoxGeometry(0.9, 0.9, 0.9), new T.MeshStandardMaterial());
+    interior.raycast = function (...args) {
+      internalRaycasts++;
+      return nativeRaycast.apply(this, args);
+    };
+    const proxy = new T.Mesh(
+      new T.BoxGeometry(1, 1, 1),
+      new T.MeshBasicMaterial({ visible: false }),
+    );
+    tower.add(rotor, interior, proxy);
+    tower.userData.studioPickProxy = proxy;
+
+    const ignored = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshStandardMaterial());
+    ignored.position.z = -2;
+    ignored.userData.studioNoPick = true;
+    ignored.raycast = function (...args) {
+      internalRaycasts++;
+      return nativeRaycast.apply(this, args);
+    };
+    root.add(tower, ignored);
+
+    const queue: (() => void)[] = [];
+    const picker = roomPicking([root], deferred ? (work) => queue.push(work) : undefined);
+    const ray = new T.Raycaster(new T.Vector3(), new T.Vector3(0, 0, -1));
+
+    for (let frame = 0; frame < 5; frame++) {
+      rotor.rotation.z += 0.35;
+      root.updateMatrixWorld(true);
+      expect(picker.closest(ray)).toBe(proxy);
+    }
+    expect(internalRaycasts).toBe(0);
+
+    tower.visible = false;
+    root.updateMatrixWorld(true);
+    expect(picker.closest(ray)).toBeUndefined();
+    tower.visible = true;
+    root.updateMatrixWorld(true);
+    expect(picker.closest(ray, tower)).toBe(proxy);
+    expect(internalRaycasts).toBe(0);
+
+    if (deferred) {
+      while (queue.length) queue.shift()!();
+      expect(picker.closest(ray)).toBe(proxy);
+      expect(internalRaycasts).toBe(0);
+    }
+    picker.dispose();
+  }
+});

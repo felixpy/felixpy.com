@@ -234,6 +234,8 @@ function newWindow(id: AppID): WindowState {
   return { id, ...layout, minimized: false, maximized: false };
 }
 
+const PREWARM_ABOUT_WINDOW = newWindow('about');
+
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
@@ -260,12 +262,14 @@ export default function Desktop({
   const locale = environment.locale;
   const t = (en: string, zh: string) => local(locale, en, zh);
   const [appWindow, setAppWindow] = useState<WindowState | null>(null);
+  const [warm, setWarm] = useState(false);
   const [systemMenuOpen, setSystemMenuOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [clock, setClock] = useState(() => new Date());
   const surface = useRef<HTMLDivElement>(null);
   const systemButton = useRef<HTMLButtonElement>(null);
   const restoreKeyboardFocus = useRef(false);
+  const hasBeenVisible = useRef(visible);
   const sequence = useRef(-1);
   const pendingApp = useRef<AppID | undefined>(undefined);
   const drag = useRef<{
@@ -296,11 +300,31 @@ export default function Desktop({
   }
 
   useEffect(() => {
+    if (compact || visible || warm || hasBeenVisible.current || session !== 'unlocked') return;
+    let idleId: number | undefined;
+    const trigger = () => setWarm(true);
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(trigger, { timeout: 1500 });
+      } else {
+        trigger();
+      }
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
+      if (idleId !== undefined && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+  }, [compact, visible, warm, session]);
+
+  useEffect(() => {
     if (sequence.current !== request.sequence) {
       sequence.current = request.sequence;
       pendingApp.current = request.id;
     }
     if (!visible || session !== 'unlocked') return;
+    hasBeenVisible.current = true;
     const requested = pendingApp.current;
     pendingApp.current = undefined;
     if (requested) open(requested);
@@ -390,9 +414,20 @@ export default function Desktop({
   };
 
   const ids = Object.keys(apps) as AppID[];
+  const requestedApp = sequence.current !== request.sequence ? request.id : pendingApp.current;
+  const prewarmWindow =
+    warm &&
+    appWindow === null &&
+    session === 'unlocked' &&
+    !hasBeenVisible.current &&
+    (!visible || !requestedApp)
+      ? PREWARM_ABOUT_WINDOW
+      : null;
+  const displayedWindow = appWindow ?? prewarmWindow;
+  const isPrewarming = appWindow === null && prewarmWindow !== null;
   const openWindow = appWindow && !appWindow.closing ? appWindow : null;
   const active = openWindow && !openWindow.minimized ? openWindow : null;
-  const title = appWindow ? apps[appWindow.id][locale] : '';
+  const title = displayedWindow ? apps[displayedWindow.id][locale] : '';
   const systemMenuLabel = t('System menu', '系统菜单');
   const switchLanguageLabel = t('Switch to Chinese', '切换到英文');
   return (
@@ -412,9 +447,18 @@ export default function Desktop({
         }
       }}
     >
-      <FlowWallpaper active={visible} reducedMotion={reducedMotion} lowPower={lowPower} />
-      {(visible || appWindow !== null) && (
-        <div className="desktop-session" hidden={!desktopVisible} inert={session !== 'unlocked'}>
+      <FlowWallpaper
+        active={visible}
+        warm={warm && !compact}
+        reducedMotion={reducedMotion}
+        lowPower={lowPower}
+      />
+      {(visible || displayedWindow !== null) && (
+        <div
+          className="desktop-session"
+          hidden={!desktopVisible}
+          inert={!visible || session !== 'unlocked'}
+        >
           <div className="menu-bar">
             <Tooltip text={systemMenuLabel} placement="bottom-start">
               <button
@@ -480,27 +524,33 @@ export default function Desktop({
               </div>
             )}
           </div>
-          {appWindow && (
+          {displayedWindow && (
             <section
-              key={appWindow.id}
+              key={displayedWindow.id}
               className={
-                'os-window os-window-' +
-                appWindow.id +
-                (appWindow.maximized ? ' is-maximized' : '') +
-                (active ? ' is-active' : '') +
-                (appWindow.closing ? ' is-closing' : '')
+                isPrewarming
+                  ? 'os-window-prewarm'
+                  : 'os-window os-window-' +
+                    displayedWindow.id +
+                    (displayedWindow.maximized ? ' is-maximized' : '') +
+                    (active ? ' is-active' : '') +
+                    (displayedWindow.closing ? ' is-closing' : '')
               }
-              aria-label={locale === 'en' ? title + ' window' : title + '窗口'}
-              aria-hidden={appWindow.minimized || appWindow.closing || undefined}
-              hidden={appWindow.minimized}
-              inert={appWindow.minimized || appWindow.closing}
+              aria-label={
+                isPrewarming ? undefined : locale === 'en' ? title + ' window' : title + '窗口'
+              }
+              aria-hidden={
+                isPrewarming || displayedWindow.minimized || displayedWindow.closing || undefined
+              }
+              hidden={displayedWindow.minimized}
+              inert={isPrewarming || displayedWindow.minimized || displayedWindow.closing}
               style={
                 {
-                  '--window-x': appWindow.x + '%',
-                  '--window-y': appWindow.y + '%',
-                  '--window-w': appWindow.width + 'cqw',
-                  '--window-h': appWindow.height + '%',
-                  '--game-height': appWindow.height + 'cqh',
+                  '--window-x': displayedWindow.x + '%',
+                  '--window-y': displayedWindow.y + '%',
+                  '--window-w': displayedWindow.width + 'cqw',
+                  '--window-h': displayedWindow.height + '%',
+                  '--game-height': displayedWindow.height + 'cqh',
                 } as CSSProperties
               }
               onAnimationEnd={(event) => {
@@ -509,20 +559,20 @@ export default function Desktop({
                   event.animationName === 'window-dismiss'
                 ) {
                   setAppWindow((current) =>
-                    current?.id === appWindow.id && current.closing ? null : current,
+                    current?.id === displayedWindow.id && current.closing ? null : current,
                   );
                 }
               }}
             >
               <div
                 className="title-bar"
-                onPointerDown={(event) => dragStart(event, appWindow, 'move')}
+                onPointerDown={(event) => dragStart(event, displayedWindow, 'move')}
                 onPointerMove={dragMove}
                 onPointerUp={stopDrag}
                 onPointerCancel={stopDrag}
                 onDoubleClick={(event) => {
                   if (!(event.target as HTMLElement).closest('button'))
-                    patch(appWindow.id, { maximized: !appWindow.maximized });
+                    patch(displayedWindow.id, { maximized: !displayedWindow.maximized });
                 }}
               >
                 <div className="traffic">
@@ -530,41 +580,43 @@ export default function Desktop({
                     type="button"
                     className="close"
                     aria-label={t('Close ' + title, '关闭' + title)}
-                    onClick={() => close(appWindow)}
+                    onClick={() => close(displayedWindow)}
                   />
                   <button
                     type="button"
                     className="minimize"
                     aria-label={t('Minimize ' + title, '最小化' + title)}
-                    onClick={() => patch(appWindow.id, { minimized: true })}
+                    onClick={() => patch(displayedWindow.id, { minimized: true })}
                   />
                   <button
                     type="button"
                     className="zoom"
                     aria-label={
-                      appWindow.maximized
+                      displayedWindow.maximized
                         ? t('Restore ' + title, '还原' + title)
                         : t('Maximize ' + title, '放大' + title)
                     }
-                    onClick={() => patch(appWindow.id, { maximized: !appWindow.maximized })}
+                    onClick={() =>
+                      patch(displayedWindow.id, { maximized: !displayedWindow.maximized })
+                    }
                   />
                 </div>
                 <span>{title}</span>
               </div>
               <div className="window-body">
                 <Application
-                  id={appWindow.id}
+                  id={displayedWindow.id}
                   active={Boolean(active && visible && session === 'unlocked')}
                   environment={environment}
                   setEnvironment={setEnvironment}
                   music={music}
                 />
               </div>
-              {!compact && !appWindow.maximized && (
+              {!compact && !displayedWindow.maximized && (
                 <div
                   className="window-resize"
                   aria-hidden="true"
-                  onPointerDown={(event) => dragStart(event, appWindow, 'resize')}
+                  onPointerDown={(event) => dragStart(event, displayedWindow, 'resize')}
                   onPointerMove={dragMove}
                   onPointerUp={stopDrag}
                   onPointerCancel={stopDrag}

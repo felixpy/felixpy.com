@@ -270,7 +270,10 @@ export function* buildStudioSteps(
   const channelHues = [0.926, 0.815, 0.727, 0.669, 0.614, 0.558, 0.526];
   const fans: T.Object3D[] = [];
   pc.traverse((node) => {
-    if (node.name === 'Fan rotor') fans.push(node);
+    if (node.name === 'Fan rotor') {
+      node.userData.studioNoPick = true;
+      fans.push(node);
+    }
   });
   const {
     unit: keys,
@@ -1163,10 +1166,20 @@ export function* buildStudioSteps(
   const inspectionFill = new T.PointLight('#f0e6d6', 0, 0.9, 2);
   root.add(benchLight, benchLight.target, inspectionFill);
   const shadowedLights = [windowLight, warm, upper, benchLight, bench.boardLight.wash];
+  const activeShadowMask = () => {
+    let mask = 0;
+    for (let i = 0; i < shadowedLights.length; i++) {
+      const light = shadowedLights[i];
+      if (light.intensity > 0 && light.shadow.intensity > 0) mask |= 1 << i;
+    }
+    return mask;
+  };
   for (const light of shadowedLights) {
     light.shadow.autoUpdate = false;
     light.shadow.needsUpdate = light.intensity > 0 && light.shadow.intensity > 0;
   }
+  let lastShadowActiveMask = activeShadowMask();
+  let lastBoardShadowIntensity = bench.boardLight.wash.shadow.intensity;
   const requestShadowUpdate = () => {
     for (const light of shadowedLights) {
       light.shadow.needsUpdate = light.intensity > 0 && light.shadow.intensity > 0;
@@ -1472,7 +1485,7 @@ export function* buildStudioSteps(
       );
       const usePanelLights = env.quality === 'high';
       screenBar.setPower(env.screenBar, usePanelLights);
-      bench.boardLight.setPower(env.toolBoardLamp, usePanelLights, atWorkbench);
+      bench.boardLight.setPower(env.toolBoardLamp, usePanelLights, env.toolBoardLamp);
       const pictureLevel = (env.pictureLamp ?? env.night) ? 0.65 : 0;
       shelfAccent.visible = usePanelLights;
       screenFill.visible = usePanelLights;
@@ -1496,6 +1509,13 @@ export function* buildStudioSteps(
       ceiling.shell.emissiveIntensity = dim(ceiling.shell.emissiveIntensity, practicals * 0.17);
       ceiling.cove.intensity = dim(ceiling.cove.intensity, practicals * 0.118);
       requestShadowUpdate();
+      const shadowActiveMask = activeShadowMask();
+      const boardShadowIntensity = bench.boardLight.wash.shadow.intensity;
+      const shadowStateChanged =
+        (shadowActiveMask & ~lastShadowActiveMask) !== 0 ||
+        (boardShadowIntensity > 0 && boardShadowIntensity !== lastBoardShadowIntensity);
+      lastShadowActiveMask = shadowActiveMask;
+      lastBoardShadowIntensity = boardShadowIntensity;
       if (deskVisible && !env.reducedMotion)
         fans.forEach((fan, i) => {
           fan.rotation.z += delta * (10 + (i % 3) * 3.5);
@@ -1521,7 +1541,8 @@ export function* buildStudioSteps(
         blindsMoving ||
         doorMoving ||
         cabinetMoving ||
-        keyboardMoving
+        keyboardMoving ||
+        shadowStateChanged
       );
     },
   };
