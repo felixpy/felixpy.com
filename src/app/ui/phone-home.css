@@ -151,23 +151,24 @@
   position: fixed;
   inset: 0;
   z-index: 30;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding: max(16px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
-    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   background: #060b0f8c;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
 .phone-home.phone-home-sheet {
-  position: relative;
-  z-index: 1;
+  position: fixed;
+  z-index: 31;
   top: auto;
-  left: auto;
-  width: min(420px, 100%);
+  right: auto;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  left: 50%;
+  margin: 0;
+  transform: translateX(-50%);
+  width: min(420px, calc(100% - 24px));
   height: auto;
-  max-height: 100%;
+  max-height: calc(
+    100dvh - max(16px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom))
+  );
   visibility: visible;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -231,11 +232,11 @@
   font-size: 13px;
 }
 @media (max-height: 520px) {
-  .phone-home-backdrop {
-    align-items: center;
-  }
   .phone-home.phone-home-sheet {
-    width: min(640px, 100%);
+    top: 50%;
+    bottom: auto;
+    transform: translate(-50%, -50%);
+    width: min(640px, calc(100% - 24px));
     border-radius: 22px;
   }
   .phone-home-sheet .phone-home-content {

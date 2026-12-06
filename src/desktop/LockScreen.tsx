@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useRef } from 'react';
 import { local, type Locale } from '../app/locale';
 import AnimatedContent from './react-bits/AnimatedContent';
 import Magnet from './react-bits/Magnet';
+import { Button } from '../ui';
 import './lock-screen.css';
 
 const Aurora = lazy(() => import('./react-bits/Aurora'));
@@ -103,17 +104,13 @@ export default function LockScreen({
       inert={leaving || !visible}
     >
       <div className="lock-top">
-        <button
-          type="button"
-          onClick={onLanguage}
-          aria-label={t('Switch to Chinese', '切换到英文')}
-        >
+        <Button onClick={onLanguage} aria-label={t('Switch to Chinese', '切换到英文')}>
           {locale === 'en' ? '中文' : 'EN'}
-        </button>
+        </Button>
         {onExit && (
-          <button type="button" onClick={onExit} aria-label={t('Return to studio', '离开电脑')}>
+          <Button onClick={onExit} aria-label={t('Return to studio', '离开电脑')}>
             <X aria-hidden="true" />
-          </button>
+          </Button>
         )}
       </div>
       <div className="lock-main">
@@ -133,15 +130,14 @@ export default function LockScreen({
           maxOffset={4}
           disabled={reducedMotion || lowPower || !visible}
         >
-          <button
+          <Button
             ref={unlock}
             className="lock-unlock"
-            type="button"
             onClick={(event) => onUnlock(event.detail === 0)}
             data-lock-unlock
           >
             {t('Unlock', '解锁')} <ArrowRight aria-hidden="true" />
-          </button>
+          </Button>
         </Magnet>
       </div>
     </section>

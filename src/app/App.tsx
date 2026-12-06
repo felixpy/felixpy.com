@@ -24,6 +24,7 @@ import LoadingScreen from './ui/LoadingScreen';
 import FpsMeter from './ui/FpsMeter';
 import MobileProfileOverlay from './ui/MobileProfileOverlay';
 import StudioHud, { type HoverCueHandle } from './ui/StudioHud';
+import { Button } from '../ui';
 import { useRainAudio } from './hooks/useRainAudio';
 import { useWindowConditions } from './hooks/useWindowConditions';
 import { cityName, local } from './locale';
@@ -155,7 +156,9 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
         !event.altKey &&
         !(
           event.target instanceof Element &&
-          event.target.closest('[data-phone-home], [data-mobile-profile-overlay]')
+          event.target.closest(
+            '[data-phone-home], [data-mobile-profile-overlay], [data-studio-portal]',
+          )
         )
       )
         event.preventDefault();
@@ -329,14 +332,16 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
             roomVisible={ready}
           />
         )}
-        <button
-          type="button"
+        <Button
           className="keyboard-entry"
           onClick={() => controls.current?.open()}
           disabled={!ready || mode !== 'room'}
         >
           {t('Open computer', '打开电脑')}
-        </button>
+        </Button>
+        <nav className="sr-only" aria-label={t('Site links', '站点链接')}>
+          <a href="/about">{t('About Felix Yang', '关于 Felix Yang')}</a>
+        </nav>
         <StudioHud
           ready={ready}
           mode={mode}

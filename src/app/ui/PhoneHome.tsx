@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   BatteryFull,
   Frame,
@@ -17,6 +17,7 @@ import {
 import type { Environment } from '../environment';
 import { homeLights, isHomeLightOn, type HomeLightId } from '../home-lights';
 import { local } from '../locale';
+import { Dialog, DialogBackdrop, DialogClose, DialogContent, Switch } from '../../ui';
 import './phone-home.css';
 
 const icons = {
@@ -52,19 +53,25 @@ export default function PhoneHome({
   }, []);
 
   const sheet = presentation === 'sheet';
+  const outsideArmed = useRef(false);
   useEffect(() => {
     if (!sheet) return;
-    panelRef.current?.focus({ preventScroll: true });
-    if (!onClose) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
+    outsideArmed.current = false;
+    let timer = 0;
+    const arm = () => {
+      outsideArmed.current = true;
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [sheet, panelRef, onClose]);
+    const onPointerDown = () => arm();
+    window.addEventListener('pointerdown', onPointerDown, { capture: true, once: true });
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(arm, 0);
+    });
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [sheet]);
 
   const { locale } = environment;
   const active = homeLights.filter((light) => isHomeLightOn(environment, light.id)).length;
@@ -74,19 +81,43 @@ export default function PhoneHome({
       ? local(locale, active + ' on', active + ' 盏已开启')
       : local(locale, 'All off', '全部关闭');
 
-  const panel = (
-    <div
-      ref={panelRef}
-      className={sheet ? 'phone-home phone-home-sheet' : 'phone-home'}
-      data-phone-home=""
-      data-presentation={sheet ? 'sheet' : undefined}
-      data-visible={sheet ? 'true' : undefined}
-      role={sheet ? 'dialog' : 'region'}
-      aria-modal={sheet ? 'true' : undefined}
-      aria-label={local(locale, 'Apple Home', 'Apple 家庭')}
-      tabIndex={-1}
-    >
-      {!sheet && (
+  const accessories = (
+    <div className="phone-home-accessories">
+      {homeLights.map(({ id, en, zh }) => {
+        const Icon = icons[id];
+        const enabled = isHomeLightOn(environment, id);
+        const label = local(locale, en, zh);
+        return (
+          <Switch
+            key={id}
+            checked={enabled}
+            aria-label={label}
+            data-home-light={id}
+            onCheckedChange={() => onToggle(id)}
+          >
+            <span className="phone-home-glyph">
+              <Icon aria-hidden="true" size={26} strokeWidth={1.8} />
+            </span>
+            <span className="phone-home-device">{label}</span>
+            <span className="phone-home-state">
+              {enabled ? local(locale, 'On', '已开启') : local(locale, 'Off', '已关闭')}
+            </span>
+          </Switch>
+        );
+      })}
+    </div>
+  );
+
+  if (!sheet) {
+    return (
+      <div
+        ref={panelRef}
+        className="phone-home"
+        data-phone-home=""
+        role="region"
+        aria-label={local(locale, 'Apple Home', 'Apple 家庭')}
+        tabIndex={-1}
+      >
         <div className="phone-home-status" aria-hidden="true">
           <time>{time}</time>
           <i className="phone-home-island" />
@@ -96,72 +127,65 @@ export default function PhoneHome({
             <BatteryFull size={21} />
           </span>
         </div>
-      )}
-      <div className="phone-home-content">
-        {sheet ? (
+        <div className="phone-home-content">
+          <h1>{local(locale, 'My Home', '我的家庭')}</h1>
+          <div className="phone-home-summary" aria-live="polite">
+            <Lightbulb aria-hidden="true" size={27} />
+            <span>
+              {local(locale, 'Lighting', '照明')}
+              <small>{count}</small>
+            </span>
+          </div>
+          <h2>{local(locale, 'Studio', '工作室')}</h2>
+          {accessories}
+        </div>
+        <div className="phone-home-indicator" aria-hidden="true" />
+      </div>
+    );
+  }
+
+  return (
+    <Dialog
+      open
+      modal
+      presentation="dialog"
+      onOpenChange={(nextOpen, details) => {
+        if (nextOpen) return;
+        if (details?.reason === 'outside-press' && !outsideArmed.current) return;
+        onClose?.();
+      }}
+    >
+      <DialogBackdrop className="phone-home-backdrop" data-phone-home-backdrop="" />
+      <DialogContent
+        ref={panelRef}
+        className="phone-home phone-home-sheet"
+        data-phone-home=""
+        data-visible="true"
+        aria-label={local(locale, 'Apple Home', 'Apple 家庭')}
+        initialFocus="content"
+        render={(contentProps) => <div {...contentProps} data-presentation="sheet" />}
+      >
+        <div className="phone-home-content">
           <div className="phone-home-sheet-header">
             <h1>{local(locale, 'My Home', '我的家庭')}</h1>
-            <button
-              type="button"
+            <DialogClose
               className="phone-home-close"
-              onClick={onClose}
               aria-label={local(locale, 'Close Apple Home', '关闭家庭控制')}
             >
               <X aria-hidden="true" size={20} strokeWidth={2.2} />
-            </button>
+            </DialogClose>
           </div>
-        ) : (
-          <h1>{local(locale, 'My Home', '我的家庭')}</h1>
-        )}
-        <div className="phone-home-summary" aria-live="polite">
-          <Lightbulb aria-hidden="true" size={27} />
-          <span>
-            {local(locale, 'Lighting', '照明')}
-            <small>{count}</small>
-          </span>
+          <div className="phone-home-summary" aria-live="polite">
+            <Lightbulb aria-hidden="true" size={27} />
+            <span>
+              {local(locale, 'Lighting', '照明')}
+              <small>{count}</small>
+            </span>
+          </div>
+          <h2>{local(locale, 'Studio', '工作室')}</h2>
+          {accessories}
         </div>
-        <h2>{local(locale, 'Studio', '工作室')}</h2>
-        <div className="phone-home-accessories">
-          {homeLights.map(({ id, en, zh }) => {
-            const Icon = icons[id];
-            const enabled = isHomeLightOn(environment, id);
-            const label = local(locale, en, zh);
-            return (
-              <button
-                key={id}
-                type="button"
-                role="switch"
-                aria-label={label}
-                aria-checked={enabled}
-                data-home-light={id}
-                onClick={() => onToggle(id)}
-              >
-                <span className="phone-home-glyph">
-                  <Icon aria-hidden="true" size={26} strokeWidth={1.8} />
-                </span>
-                <span className="phone-home-device">{label}</span>
-                <span className="phone-home-state">
-                  {enabled ? local(locale, 'On', '已开启') : local(locale, 'Off', '已关闭')}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      {!sheet && <div className="phone-home-indicator" aria-hidden="true" />}
-    </div>
-  );
-
-  if (!sheet) return panel;
-  return (
-    <div
-      className="phone-home-backdrop"
-      data-phone-home-backdrop=""
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose?.();
-      }}
-    >
-      {panel}
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

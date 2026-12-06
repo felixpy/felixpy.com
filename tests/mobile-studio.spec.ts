@@ -410,7 +410,7 @@ test('mobile bench mode exposes a touch exit button and PhoneHome opens as a dis
   expect(benchBox!.height).toBeGreaterThanOrEqual(44);
   const benchAudioBox = await page.locator('[data-audio-toggle]').boundingBox();
   expect(benchAudioBox).not.toBeNull();
-  expect(benchAudioBox!.x + benchAudioBox!.width).toBeLessThan(benchBox!.x);
+  expect(benchBox!.x + benchBox!.width).toBeLessThan(benchAudioBox!.x);
 
   await benchExit.click();
   await expect(studio).toHaveAttribute('data-mode', 'room');
@@ -502,9 +502,9 @@ test('mobile exposes a 44px sound toggle that mutes and unlocks m4a studio music
   expect(toggleBox).not.toBeNull();
   expect(toggleBox!.width).toBeGreaterThanOrEqual(44);
   expect(toggleBox!.height).toBeGreaterThanOrEqual(44);
-  // Placed cleanly in the bottom-left corner safe area.
-  expect(toggleBox!.x).toBeGreaterThanOrEqual(12);
-  expect(toggleBox!.x).toBeLessThanOrEqual(32);
+  // Placed cleanly in the bottom-right corner safe area.
+  expect(toggleBox!.x + toggleBox!.width).toBeGreaterThanOrEqual(PORTRAIT.width - 32);
+  expect(toggleBox!.x + toggleBox!.width).toBeLessThanOrEqual(PORTRAIT.width - 12);
   expect(toggleBox!.y).toBeGreaterThan(PORTRAIT.height / 2);
   expect(toggleBox!.y + toggleBox!.height).toBeLessThanOrEqual(PORTRAIT.height);
 
@@ -514,7 +514,6 @@ test('mobile exposes a 44px sound toggle that mutes and unlocks m4a studio music
   }
   const minimapBox = await page.locator('.studio-minimap').boundingBox();
   if (minimapBox) {
-    expect(toggleBox!.x + toggleBox!.width).toBeLessThanOrEqual(minimapBox.x);
     expect(toggleBox!.y).toBeGreaterThanOrEqual(minimapBox.y + minimapBox.height);
   }
 
@@ -575,8 +574,23 @@ test('mobile exposes a 44px sound toggle that mutes and unlocks m4a studio music
   // Computer mode keeps the mobile profile overlay completely clean.
   await openComputerOverlay(page);
   await expect(toggle).toHaveCount(0);
+  await expect(page.locator('[data-studio-portal-trigger]')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(toggle).toBeVisible();
+
+  // Bottom-left spatial portal button opens the links popover without overlapping the audio toggle.
+  const portalTrigger = page.locator('[data-studio-portal-trigger]');
+  await expect(portalTrigger).toBeVisible();
+  const portalBox = await portalTrigger.boundingBox();
+  expect(portalBox).not.toBeNull();
+  expect(portalBox!.x).toBeGreaterThanOrEqual(12);
+  expect(portalBox!.x + portalBox!.width).toBeLessThan(toggleBox!.x);
+  await portalTrigger.click();
+  const portalPanel = page.locator('[data-studio-portal]');
+  await expect(portalPanel).toBeVisible();
+  await expect(portalPanel.getByRole('link', { name: /About/ })).toHaveAttribute('href', '/about');
+  await page.keyboard.press('Escape');
+  await expect(portalPanel).toBeHidden();
 });
 
 test('webglcontextlost on mobile falls back gracefully to the 2D profile @webgl', async ({

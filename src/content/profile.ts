@@ -2,6 +2,8 @@ export const profile = { name: 'Felix Yang', role: '软件工程师' } as const;
 export const publicProfiles = {
   githubProfile: 'https://github.com/felixpy',
   x: 'https://x.com/gofelixpy',
+  instagram: 'https://www.instagram.com/gofelixpy/',
+  facebook: 'https://www.facebook.com/felixpy.1993',
   github: 'https://github.com/felixpy/felixpy.com',
 } as const;
 

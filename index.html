@@ -5,21 +5,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/studio.svg" />
     <link rel="license" href="/media/credits.txt" />
-    <meta name="theme-color" content="#101519" />
+    <meta name="theme-color" content="#060b0f" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
     <meta
       name="description"
-      content="Felix Studio is Felix Yang’s open-source interactive 3D portfolio. Explore a virtual workspace built with React and Three.js, listen to music, and play Orbital Patrol."
+      content="Felix Studio is Felix Yang’s interactive 3D studio built with React and Three.js. Look around the room, change the skyline and weather, browse my profile, play music, and try Orbital Patrol."
     />
-    <title>Felix Studio | Felix Yang’s Interactive 3D Portfolio</title>
+    <title>Felix Studio | Felix Yang — Full-Stack Engineer Building with AI</title>
     <link rel="canonical" href="https://felixpy.com/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Felix Studio" />
-    <meta property="og:title" content="Felix Studio | Felix Yang’s Interactive 3D Portfolio" />
+    <meta
+      property="og:title"
+      content="Felix Studio | Felix Yang — Full-Stack Engineer Building with AI"
+    />
     <meta
       property="og:description"
-      content="Explore Felix Yang’s interactive 3D workspace, built with React and Three.js."
+      content="Interactive 3D studio by Felix Yang, built with React and Three.js. Look around the room, change the skyline and weather, listen to music, and play Orbital Patrol."
     />
     <meta property="og:url" content="https://felixpy.com/" />
+    <meta property="og:locale" content="en_US" />
     <meta
       property="og:image"
       content="https://felixpy.com/media/graphics/felix-studio-preview.jpg"
@@ -27,15 +32,44 @@
     <meta property="og:image:alt" content="The desk, window, and computer in Felix Studio" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:creator" content="@gofelixpy" />
+    <meta
+      name="twitter:title"
+      content="Felix Studio | Felix Yang — Full-Stack Engineer Building with AI"
+    />
+    <meta
+      name="twitter:description"
+      content="Interactive 3D studio by Felix Yang, built with React and Three.js."
+    />
+    <meta
+      name="twitter:image"
+      content="https://felixpy.com/media/graphics/felix-studio-preview.jpg"
+    />
+    <meta name="twitter:image:alt" content="The desk, window, and computer in Felix Studio" />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebSite",
-        "name": "Felix Studio",
-        "alternateName": "FELIX.PY",
-        "url": "https://felixpy.com/",
-        "description": "Felix Yang’s open-source interactive 3D portfolio.",
-        "publisher": { "@id": "https://felixpy.com/about#felix-yang" }
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://felixpy.com/#website",
+            "name": "Felix Studio",
+            "alternateName": ["FELIX.PY", "felixpy"],
+            "url": "https://felixpy.com/",
+            "inLanguage": "en",
+            "description": "Felix Yang’s interactive 3D studio built with React and Three.js.",
+            "publisher": { "@id": "https://felixpy.com/about#felix-yang" }
+          },
+          {
+            "@type": "WebPage",
+            "@id": "https://felixpy.com/#webpage",
+            "url": "https://felixpy.com/",
+            "name": "Felix Studio | Felix Yang — Full-Stack Engineer Building with AI",
+            "inLanguage": "en",
+            "isPartOf": { "@id": "https://felixpy.com/#website" },
+            "about": { "@id": "https://felixpy.com/about#felix-yang" },
+            "primaryImageOfPage": "https://felixpy.com/media/graphics/felix-studio-preview.jpg"
+          }
+        ]
       }
     </script>
     <style>
@@ -62,13 +96,21 @@
     <noscript>
       <main id="studio-intro">
         <h1>Felix Studio</h1>
-        <p>Felix Yang’s open-source interactive 3D portfolio, built with React and Three.js.</p>
         <p>
-          Explore the 3D studio, change the skyline and weather, listen to music, and play Orbital
-          Patrol.
+          Felix Yang — Full-stack engineer building with AI. Senior software engineer with over a
+          decade of experience in the tech industry, exploring how AI fits into building apps,
+          making videos, and designing games.
         </p>
         <p>
-          <a href="/about">About Felix Yang</a> ·
+          My personal site is an interactive 3D studio built with React and Three.js. Look around
+          the room, change the skyline and weather, or open the in-room computer to browse my
+          profile, play music, and try Orbital Patrol.
+        </p>
+        <p>
+          <a href="/about">About Felix Yang</a> · <a href="https://github.com/felixpy">GitHub</a> ·
+          <a href="https://x.com/gofelixpy">X</a> ·
+          <a href="https://www.instagram.com/gofelixpy/">Instagram</a> ·
+          <a href="https://www.facebook.com/felixpy.1993">Facebook</a> ·
           <a href="https://github.com/felixpy/felixpy.com">View source</a>
         </p>
       </main>

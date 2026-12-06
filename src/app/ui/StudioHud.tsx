@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 
 import { ArrowLeft, Volume2, VolumeX } from 'lucide-react';
 import type { Mode } from '../../scene/interaction';
 import { local, type Locale } from '../locale';
+import { Button, Toggle } from '../../ui';
+import StudioPortal from './StudioPortal';
 
 export type HoverCueHandle = {
   update: (text: string, point?: { x: number; y: number }) => void;
@@ -104,23 +106,23 @@ export default function StudioHud({
 
   return (
     <>
+      {ready && mode === 'room' && <StudioPortal locale={locale} mobile={!showKeyboardHints} />}
       {!showKeyboardHints && ready && mode !== 'computer' && (
-        <button
-          type="button"
+        <Toggle
           className="mobile-audio-toggle"
           data-audio-toggle=""
-          aria-pressed={audioMuted}
+          pressed={audioMuted}
           aria-label={
             audioMuted ? t('Unmute studio audio', '开启声音') : t('Mute studio audio', '静音')
           }
-          onClick={onToggleAudio}
+          onPressedChange={() => onToggleAudio()}
         >
           {audioMuted ? (
             <VolumeX aria-hidden="true" size={18} strokeWidth={2.1} />
           ) : (
             <Volume2 aria-hidden="true" size={18} strokeWidth={2.1} />
           )}
-        </button>
+        </Toggle>
       )}
       {ready &&
         mode === 'bench' &&
@@ -129,14 +131,10 @@ export default function StudioHud({
             <kbd>Esc</kbd> {t('Return to the computer desk', '回到电脑桌')}
           </div>
         ) : (
-          <button
-            type="button"
-            className="workbench-exit-hint workbench-exit-button"
-            onClick={onExit}
-          >
+          <Button className="workbench-exit-hint workbench-exit-button" onClick={onExit}>
             <ArrowLeft aria-hidden="true" size={16} strokeWidth={2.2} />
             <span>{t('Return to desk', '回到电脑桌')}</span>
-          </button>
+          </Button>
         ))}
       {showKeyboardHints && <HoverCue ready={ready} handleRef={hoverCueRef} />}
       <div
@@ -149,11 +147,10 @@ export default function StudioHud({
             {hint}
           </div>
         )}
-        <button
+        <Button
           className={
             showKeyboardHints ? 'inspection-exit' : 'inspection-exit inspection-exit-touch'
           }
-          type="button"
           onClick={onExit}
         >
           {showKeyboardHints ? (
@@ -162,7 +159,7 @@ export default function StudioHud({
             <ArrowLeft aria-hidden="true" size={16} strokeWidth={2.2} />
           )}
           <span>{exitLabel}</span>
-        </button>
+        </Button>
       </div>
     </>
   );

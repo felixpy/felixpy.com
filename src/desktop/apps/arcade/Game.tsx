@@ -13,6 +13,7 @@ import {
 } from './flight';
 import { createArcadeAudio } from './audio';
 import { drawFlight as draw } from './flight-art';
+import { Button } from '../../../ui';
 
 export default function Game({
   locale,
@@ -200,8 +201,7 @@ export default function Game({
             <output className="flight-score" aria-label={t('Score', '得分')} aria-live="off">
               {String(score).padStart(6, '0')}
             </output>
-            <button
-              type="button"
+            <Button
               className="flight-pause"
               aria-label={t('Pause', '暂停')}
               onClick={() => set('paused')}
@@ -225,9 +225,9 @@ export default function Game({
                   ' ' +
                   score}
             </p>
-            <button type="button" className="flight-action" onClick={start}>
+            <Button className="flight-action" onClick={start}>
               {button}
-            </button>
+            </Button>
           </div>
         )}
       </div>
