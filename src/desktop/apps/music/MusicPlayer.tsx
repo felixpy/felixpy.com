@@ -13,11 +13,12 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useRef, useState, type CSSProperties } from 'react';
+import { useRef, useState } from 'react';
 import { assetUrl } from '../../../app/asset-url';
 import { local, type Locale } from '../../../app/locale';
 import Shader from '../../../spectral/Shader';
 import musicRoom from '../../../spectral/shaders/music-room.glsl?raw';
+import { Button, Input, Slider, Toggle, ToggleGroup } from '../../../ui';
 import { collectionLength, timestamp, tracks } from './library';
 import Spectrum from './Spectrum';
 import type { StudioMusic } from './useStudioMusic';
@@ -67,17 +68,15 @@ export function MusicPlayer({
     return (
       <div className={inline ? 'spectral-mini-seek' : 'spectral-seek'}>
         {inline && <time>{timestamp(music.elapsed)}</time>}
-        <input
+        <Slider
           className="spectral-slider"
-          type="range"
           aria-label={t('Playback position', '播放进度')}
           min={0}
           max={duration}
           step={0.1}
           value={Math.min(music.elapsed, duration)}
           disabled={!music.duration}
-          onChange={(event) => music.seek(event.target.valueAsNumber)}
-          style={{ '--progress': (music.elapsed / duration) * 100 + '%' } as CSSProperties}
+          onValueChange={(next) => music.seek(next)}
         />
         {inline ? (
           <time>{timestamp(duration)}</time>
@@ -94,42 +93,35 @@ export function MusicPlayer({
     return (
       <div className="spectral-skip">
         {expanded && (
-          <button
-            type="button"
+          <Toggle
             aria-label={t('Shuffle', '随机播放')}
-            aria-pressed={music.shuffle}
-            onClick={music.toggleShuffle}
+            pressed={music.shuffle}
+            onPressedChange={() => music.toggleShuffle()}
           >
             <Shuffle />
-          </button>
+          </Toggle>
         )}
-        <button
-          type="button"
-          aria-label={t('Previous track', '上一首')}
-          onClick={() => music.step(-1)}
-        >
+        <Button aria-label={t('Previous track', '上一首')} onClick={() => music.step(-1)}>
           <SkipBack />
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           className="spectral-play"
           aria-label={music.playing ? t('Pause', '暂停') : t('Play', '播放')}
           onClick={music.toggle}
         >
           {music.playing ? <Pause /> : <Play />}
-        </button>
-        <button type="button" aria-label={t('Next track', '下一首')} onClick={() => music.step(1)}>
+        </Button>
+        <Button aria-label={t('Next track', '下一首')} onClick={() => music.step(1)}>
           <SkipForward />
-        </button>
+        </Button>
         {expanded && (
-          <button
-            type="button"
+          <Toggle
             aria-label={t('Repeat track', '单曲循环')}
-            aria-pressed={music.repeat}
-            onClick={music.toggleRepeat}
+            pressed={music.repeat}
+            onPressedChange={() => music.toggleRepeat()}
           >
             <Repeat1 />
-          </button>
+          </Toggle>
         )}
       </div>
     );
@@ -137,23 +129,20 @@ export function MusicPlayer({
   function volume() {
     return (
       <div className="spectral-volume">
-        <button
-          type="button"
+        <Button
           aria-label={music.muted ? t('Unmute', '取消静音') : t('Mute', '静音')}
           onClick={music.toggleMute}
         >
           {music.muted ? <VolumeX /> : <Volume2 />}
-        </button>
-        <input
+        </Button>
+        <Slider
           className="spectral-slider"
-          type="range"
           min={0}
           max={1}
           step={0.01}
           value={music.volume}
           aria-label={t('Volume', '音量')}
-          onChange={(event) => music.setVolume(event.target.valueAsNumber)}
-          style={{ '--progress': music.volume * 100 + '%' } as CSSProperties}
+          onValueChange={(next) => music.setVolume(next)}
         />
       </div>
     );
@@ -181,15 +170,22 @@ export function MusicPlayer({
       </div>
       <header className="spectral-heading spectral-music-heading">
         <span className="spectral-music-title">{t('Listening room', '听音室')}</span>
-        <nav className="spectral-music-tabs" aria-label={t('Music views', '播放器视图')}>
-          <button type="button" aria-pressed={!playlistOpen} onClick={() => setPlaylistOpen(false)}>
+        <ToggleGroup<'player' | 'playlist'>
+          className="spectral-music-tabs"
+          value={[playlistOpen ? 'playlist' : 'player']}
+          deselectable={false}
+          aria-label={t('Music views', '播放器视图')}
+          onValueChange={(next) => {
+            const view = next[0];
+            if (view) setPlaylistOpen(view === 'playlist');
+          }}
+        >
+          <Toggle value="player">
             <Disc3 />
             {t('Player', '播放器')}
-          </button>
-          <button type="button" aria-pressed={playlistOpen} onClick={() => setPlaylistOpen(true)}>
-            {t('Playlist', '播放列表')}
-          </button>
-        </nav>
+          </Toggle>
+          <Toggle value="playlist">{t('Playlist', '播放列表')}</Toggle>
+        </ToggleGroup>
         <span className="spectral-music-signature">FELIX.PY</span>
       </header>
       {!playlistOpen ? (
@@ -230,17 +226,16 @@ export function MusicPlayer({
                 )}
               </small>
               <div className="spectral-collection-actions">
-                <button type="button" onClick={() => music.playCollection()}>
+                <Button onClick={() => music.playCollection()}>
                   <Play />
                   {t('Play collection', '播放歌单')}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
                   aria-label={t('Shuffle collection', '随机播放歌单')}
                   onClick={() => music.playCollection(true)}
                 >
                   <Shuffle />
-                </button>
+                </Button>
               </div>
             </aside>
             <div className="spectral-queue">
@@ -253,10 +248,10 @@ export function MusicPlayer({
                 </div>
                 <label>
                   <Search />
-                  <input
+                  <Input
                     type="search"
                     value={query}
-                    onChange={(event) => setQuery(event.target.value)}
+                    onValueChange={(next) => setQuery(next)}
                     aria-label={t('Search tracks', '搜索曲目')}
                     placeholder={t('Search tracks', '搜索曲目')}
                   />
@@ -273,8 +268,7 @@ export function MusicPlayer({
                   const current = index === music.index;
                   return (
                     <li key={item.file}>
-                      <button
-                        type="button"
+                      <Button
                         className="spectral-track-row"
                         ref={current ? activeRow : null}
                         aria-current={current ? 'true' : undefined}
@@ -290,7 +284,7 @@ export function MusicPlayer({
                         <strong>{item.name}</strong>
                         <span>{t(item.mood[0], item.mood[1])}</span>
                         <time>{timestamp(item.length)}</time>
-                      </button>
+                      </Button>
                     </li>
                   );
                 })}
@@ -322,8 +316,7 @@ export function MusicPlayer({
             </div>
             <div className="spectral-mini-tools">
               {volume()}
-              <button
-                type="button"
+              <Button
                 aria-label={t('Show current track', '定位当前曲目')}
                 onClick={() => {
                   setQuery('');
@@ -333,14 +326,13 @@ export function MusicPlayer({
                 }}
               >
                 <ListMusic />
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
                 aria-label={t('Open player view', '返回播放器')}
                 onClick={() => setPlaylistOpen(false)}
               >
                 <Maximize2 />
-              </button>
+              </Button>
             </div>
           </footer>
         </>

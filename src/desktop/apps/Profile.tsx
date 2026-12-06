@@ -17,14 +17,17 @@ export default function Profile({
   const t = (en: string, zh: string) => local(locale, en, zh);
   const workYears = getWorkYears();
   const careers = [
-    { years: biography.school.years, name: t('Beihang University', biography.school.name) },
     {
-      years: biography.first.years,
+      years: t(biography.school.years.replace('–', ' — '), biography.school.years),
+      name: t('Beihang University', biography.school.name),
+    },
+    {
+      years: t(biography.first.years.replace('–', ' — '), biography.first.years),
       name: t('Streaming video', biography.first.name),
       role: t('Engineering Manager', '技术经理'),
     },
     {
-      years: t('2021 – NOW', biography.second.years),
+      years: t('2021 — NOW', biography.second.years),
       name: t('Short-form video', biography.second.name),
       role: t('Senior Software Engineer', biography.second.role),
     },
@@ -43,14 +46,18 @@ export default function Profile({
       </div>
       <header className="spectral-heading">
         <span className="spectral-wordmark">FELIX.PY</span>
-        <nav aria-label={t('Social profiles', '社交主页')}>
-          {mobile && <a href="/about">{t('About', '关于')}</a>}
-          <a href={publicProfiles.github} target="_blank" rel="noopener noreferrer">
+        <nav aria-label={t('Profile navigation', '主页导航')}>
+          <a className="spectral-nav-about" href="/about">
+            {t('About', '关于')}
+          </a>
+          <a href={publicProfiles.githubProfile} target="_blank" rel="noopener noreferrer">
             GitHub <ArrowUpRight />
           </a>
-          <a href={publicProfiles.x} target="_blank" rel="noopener noreferrer">
-            X / Twitter <ArrowUpRight />
-          </a>
+          {!mobile && (
+            <a href={publicProfiles.x} target="_blank" rel="noopener noreferrer">
+              X / Twitter <ArrowUpRight />
+            </a>
+          )}
         </nav>
       </header>
       <div className="spectral-introduction">
@@ -63,9 +70,12 @@ export default function Profile({
           {t('Full-stack engineer building with AI', '用 AI 做产品的全栈工程师')}
         </p>
         <p className="spectral-statement">
-          {t('I turn ideas into apps, videos and games.', '我把想法做成应用、视频和游戏。')}
+          {t(
+            'Senior software engineer with over a decade in tech.',
+            '从业十多年的高级软件工程师，',
+          )}
           <br />
-          {t('Then share what actually works.', '再分享真正有效的做法。')}
+          {t('Exploring AI in apps, videos, and games.', '在个人项目里用 AI 做应用、视频和游戏。')}
         </p>
         <a
           className="spectral-follow"
