@@ -1,12 +1,12 @@
 # Felix Studio
 
-> Felix Yang is a senior software engineer with over a decade in tech. He explores how AI can help build apps, create videos, and design games.
+> Felix Yang is a full-stack engineer building with AI — a senior software engineer with over a decade of experience in the tech industry, exploring how AI fits into building apps, making videos, and designing games.
 
-Felix Yang uses the handle felixpy on GitHub and gofelixpy on X. He built Felix Studio with React and Three.js. Visitors can explore the room, change the view and weather, listen to music, and play Orbital Patrol. Phones open the personal profile directly.
+Felix Yang uses the handle felixpy on GitHub and gofelixpy on X and Instagram. His personal site is Felix Studio, an interactive 3D studio built with React and Three.js. Visitors can look around the room, change the skyline and weather, or open the in-room computer to browse his profile, play music, and try Orbital Patrol.
 
 ## About
 
-- [About Felix Yang](https://felixpy.com/about): Biography, engineering experience, and links to public profiles.
+- [About Felix Yang](https://felixpy.com/about): Biography, proportional engineering timeline, and verified public profiles.
 
 ## Studio
 
@@ -15,5 +15,7 @@ Felix Yang uses the handle felixpy on GitHub and gofelixpy on X. He built Felix 
 
 ## Public profiles
 
-- [GitHub](https://github.com/felixpy): Felix Yang’s personal GitHub profile.
-- [X](https://x.com/gofelixpy): Felix Yang’s X profile.
+- [X](https://x.com/gofelixpy): Building in public — apps, videos, and games with AI.
+- [GitHub](https://github.com/felixpy): Felix Yang’s personal GitHub profile and open-source repositories.
+- [Instagram](https://www.instagram.com/gofelixpy/): Photography and visual notes.
+- [Facebook](https://www.facebook.com/felixpy.1993): Personal updates and posts.

@@ -1095,7 +1095,7 @@ test('physical monitor keeps its aspect ratio and owns input while in use @webgl
   const lock = page.getByRole('region', { name: 'Lock screen' });
   await expect(lock).toHaveCount(0);
   await page.getByRole('button', { name: 'System menu' }).click();
-  await page.getByRole('button', { name: 'Lock screen' }).click();
+  await page.getByRole('menuitem', { name: 'Lock screen' }).click();
   await expect(lock).toBeVisible();
   await expect(screen.locator('.aurora-canvas')).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Applications' })).toHaveCount(0);
@@ -1130,11 +1130,11 @@ test('physical monitor keeps its aspect ratio and owns input while in use @webgl
   await page.getByRole('button', { name: 'Maximize About' }).click();
   await expect(panel).toHaveClass(/is-maximized/);
   await page.getByRole('button', { name: 'System menu' }).click();
-  await page.getByRole('button', { name: 'About Felix OS' }).click();
+  await page.getByRole('menuitem', { name: 'About Felix OS' }).click();
   const osAbout = screen.getByRole('dialog', { name: 'Felix OS' });
   await expect(osAbout).toBeVisible();
   await page.getByRole('button', { name: 'System menu' }).click();
-  await expect(page.getByRole('button', { name: 'System Settings…' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'System Settings…' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(osAbout).toBeVisible();
   await osAbout.getByRole('button', { name: 'Close', exact: true }).click();
@@ -1844,9 +1844,10 @@ test('mobile without WebGL2 falls back to the public profile and computes experi
   await expect(page.getByRole('heading', { name: /Taste Is All\s*You Need/ })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Beihang University' })).toBeVisible();
   await expect(page.getByText('12 years', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'About' })).toHaveAttribute('href', '/about');
   await expect(page.getByRole('link', { name: /GitHub/ })).toHaveAttribute(
     'href',
-    'https://github.com/felixpy/felixpy.com',
+    'https://github.com/felixpy',
   );
   await expect(page.locator('.desktop, .studio-canvas, .fps-meter')).toHaveCount(0);
   await page.clock.setFixedTime(new Date('2027-07-02T12:00:00Z'));
@@ -1955,7 +1956,7 @@ test('the music collection shares playback state and the computer keeps portrait
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.locator('.os-window-about')).toHaveCount(0);
   await expect(page.locator('.os-window')).toHaveCount(1);
-  const quality = page.getByRole('button', { name: /^Render quality/ });
+  const quality = page.getByRole('combobox', { name: /^Render quality/ });
   await quality.click();
   const qualities = page.getByRole('listbox', { name: 'Render quality' });
   await expect(qualities.getByRole('option', { name: 'Automatic', selected: true })).toBeVisible();
@@ -1970,7 +1971,7 @@ test('the music collection shares playback state and the computer keeps portrait
   await expect(quality).toHaveAccessibleName('Render quality High');
   const systemMenu = page.getByRole('button', { name: 'System menu' });
   await systemMenu.click();
-  await page.getByRole('button', { name: 'About Felix OS' }).click();
+  await page.getByRole('menuitem', { name: 'About Felix OS' }).click();
   const osAbout = page.getByRole('dialog', { name: 'Felix OS' });
   await expect(osAbout).toHaveAccessibleDescription('26.11');
   await expect(osAbout.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
@@ -1981,14 +1982,14 @@ test('the music collection shares playback state and the computer keeps portrait
   await expect(systemMenu).toBeFocused();
   await expect(quality).toBeVisible();
   await systemMenu.click();
-  await page.getByRole('button', { name: 'About Felix OS' }).click();
+  await page.getByRole('menuitem', { name: 'About Felix OS' }).click();
   await page.getByRole('button', { name: 'About', exact: true }).click();
   await expect(osAbout).toHaveCount(0);
   await expect(page.locator('.os-window-about')).toBeVisible();
   await systemMenu.click();
-  await page.getByRole('button', { name: 'About Felix OS' }).click();
+  await page.getByRole('menuitem', { name: 'About Felix OS' }).click();
   await systemMenu.click();
-  await page.getByRole('button', { name: 'System Settings…' }).click();
+  await page.getByRole('menuitem', { name: 'System Settings…' }).click();
   await expect(osAbout).toHaveCount(0);
   await expect(quality).toBeVisible();
   await page.getByRole('button', { name: '简体中文', exact: true }).click();
@@ -1997,7 +1998,7 @@ test('the music collection shares playback state and the computer keeps portrait
   await expect(page.locator('.os-window-settings')).toHaveCount(0);
   await expect(page.getByText('北京航空航天大学', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '系统菜单' }).click();
-  await page.getByRole('button', { name: '锁定屏幕' }).click();
+  await page.getByRole('menuitem', { name: '锁定屏幕' }).click();
   await expect(page.getByRole('button', { name: '解锁' })).toBeVisible();
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');

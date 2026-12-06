@@ -121,7 +121,7 @@ export default defineConfig(({ command, mode }) => {
             const resolved = assetBase
               ? assetUrl(shareImage, assetBase, manifest)
               : siteOrigin + assetUrl(shareImage, '', manifest);
-            return html.replace(siteOrigin + shareImage, resolved);
+            return html.replaceAll(siteOrigin + shareImage, resolved);
           }
         },
       },

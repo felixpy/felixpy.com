@@ -395,35 +395,28 @@
   margin-top: 0.58em;
 }
 .spectral-slider {
-  display: block;
+  display: flex;
+  align-items: center;
   width: 100%;
   height: 23px;
-  appearance: none;
   cursor: pointer;
 }
-.spectral-slider::-webkit-slider-runnable-track {
-  height: 3px;
-  background: linear-gradient(90deg, var(--spectral-ice) var(--progress), #2a3b47 var(--progress));
+.spectral-slider .ui-slider-control {
+  height: 23px;
 }
-.spectral-slider::-webkit-slider-thumb {
-  appearance: none;
+.spectral-slider .ui-slider-track {
+  height: 3px;
+  border-radius: 999px;
+  background: #2a3b47;
+}
+.spectral-slider .ui-slider-indicator {
+  background: var(--spectral-ice);
+}
+.spectral-slider .ui-slider-thumb {
   width: 9px;
   height: 9px;
-  border: none;
-  border-radius: 50%;
   background: #e2f2f8;
-  margin-top: -3px;
-}
-.spectral-slider::-moz-range-track {
-  height: 3px;
-  background: linear-gradient(90deg, var(--spectral-ice) var(--progress), #2a3b47 var(--progress));
-}
-.spectral-slider::-moz-range-thumb {
-  width: 9px;
-  height: 9px;
-  border: none;
-  border-radius: 50%;
-  background: #e2f2f8;
+  box-shadow: none;
 }
 .spectral-time {
   display: flex;
@@ -801,14 +794,20 @@ button.spectral-track-row:hover {
   font-size: 22px;
 }
 .spectral-profile-mobile .spectral-heading nav {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
-  gap: 0 8px;
+  align-items: center;
+  gap: 20px;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
 }
 .spectral-profile-mobile .spectral-heading nav a {
-  min-height: 32px;
+  min-height: 44px;
+  color: #afbdc7;
+}
+.spectral-profile-mobile .spectral-heading nav a.spectral-nav-about {
+  color: #e4eef4;
+  font-weight: 500;
 }
 .spectral-profile-mobile .spectral-introduction {
   align-self: stretch;
@@ -858,7 +857,7 @@ button.spectral-track-row:hover {
 }
 .spectral-profile-mobile .spectral-career li {
   display: grid;
-  grid-template-columns: minmax(68px, 80px) minmax(0, 1fr);
+  grid-template-columns: minmax(84px, 96px) minmax(0, 1fr);
   align-content: start;
   column-gap: 16px;
   row-gap: 5px;
@@ -870,9 +869,11 @@ button.spectral-track-row:hover {
   margin: 0;
 }
 .spectral-profile-mobile .spectral-career span {
-  font-size: 13px;
+  font-size: 12px;
   line-height: 18px;
   padding-top: 3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .spectral-profile-mobile .spectral-career p {
   font-size: 14px;

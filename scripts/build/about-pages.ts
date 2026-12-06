@@ -34,24 +34,69 @@ export function renderAboutPages(
       const image = assetBase
         ? assetUrl(shareImage, assetBase, manifest)
         : siteOrigin + assetUrl(shareImage, '', manifest);
-      const person = {
+      const profileSchema = {
         '@context': 'https://schema.org',
         '@type': 'ProfilePage',
+        '@id': `${canonical}#webpage`,
         url: canonical,
+        name: page.title,
+        description: page.description,
         inLanguage: 'en',
+        isPartOf: { '@id': `${siteOrigin}/#website` },
+        breadcrumb: {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            {
+              '@type': 'ListItem',
+              position: 1,
+              name: 'Felix Studio',
+              item: `${siteOrigin}/`,
+            },
+            {
+              '@type': 'ListItem',
+              position: 2,
+              name: 'About',
+              item: canonical,
+            },
+          ],
+        },
         mainEntity: {
           '@type': 'Person',
           '@id': `${siteOrigin}/about#felix-yang`,
           name: profile.name,
           alternateName: ['felixpy', 'gofelixpy'],
+          jobTitle: 'Senior Software Engineer',
           description: page.description,
-          url: `${siteOrigin}/about`,
-          sameAs: [publicProfiles.githubProfile, publicProfiles.x],
+          url: canonical,
+          mainEntityOfPage: canonical,
+          alumniOf: {
+            '@type': 'CollegeOrUniversity',
+            name: 'Beihang University',
+          },
+          knowsAbout: [
+            'Full-Stack Engineering',
+            'Artificial Intelligence',
+            'React',
+            'Three.js',
+            'WebGL',
+            'Streaming Video',
+            'Short-Form Video',
+          ],
+          sameAs: [
+            publicProfiles.githubProfile,
+            publicProfiles.x,
+            publicProfiles.instagram,
+            publicProfiles.facebook,
+          ],
         },
       };
       const tags: HtmlTagDescriptor[] = [
         { tag: 'title', children: page.title },
         { tag: 'meta', attrs: { name: 'description', content: page.description } },
+        {
+          tag: 'meta',
+          attrs: { name: 'robots', content: 'index, follow, max-image-preview:large' },
+        },
         { tag: 'meta', attrs: { name: 'theme-color', content: '#060b0f' } },
         { tag: 'link', attrs: { rel: 'canonical', href: canonical } },
         ...Object.entries({
@@ -63,13 +108,20 @@ export function renderAboutPages(
           'og:locale': 'en_US',
           'og:image': image,
           'og:image:alt': page.imageAlt,
+          'profile:first_name': 'Felix',
+          'profile:last_name': 'Yang',
+          'profile:username': 'felixpy',
         }).map(([property, content]) => ({ tag: 'meta', attrs: { property, content } })),
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
         { tag: 'meta', attrs: { name: 'twitter:creator', content: '@gofelixpy' } },
+        { tag: 'meta', attrs: { name: 'twitter:title', content: page.title } },
+        { tag: 'meta', attrs: { name: 'twitter:description', content: page.description } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: image } },
+        { tag: 'meta', attrs: { name: 'twitter:image:alt', content: page.imageAlt } },
         {
           tag: 'script',
           attrs: { type: 'application/ld+json' },
-          children: JSON.stringify(person).replace(/</g, '\\u003c'),
+          children: JSON.stringify(profileSchema).replace(/</g, '\\u003c'),
         },
       ];
 

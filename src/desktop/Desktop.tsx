@@ -18,8 +18,24 @@ import type { StudioMusic } from './apps/music/useStudioMusic';
 import Profile from './apps/Profile';
 import LockScreen, { FlowWallpaper } from './LockScreen';
 import Magnet from './react-bits/Magnet';
-import { Select } from './ui/Select';
-import { Tooltip } from './ui/Tooltip';
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+  Select,
+  Slider,
+  Switch,
+  Toggle,
+  ToggleGroup,
+  Tooltip,
+} from '../ui';
 
 const Game = lazy(() => import('./apps/arcade/Game'));
 const roomLookLabels = {
@@ -70,29 +86,29 @@ function Settings({
       <div className="setting-group">
         <div className="setting-row">
           <span id="studio-language-label">{t('Language', '语言')}</span>
-          <div className="setting-segments" role="group" aria-labelledby="studio-language-label">
-            <button
-              type="button"
-              lang="en"
-              aria-pressed={env.locale === 'en'}
-              onClick={() => setEnvironment({ locale: 'en' })}
-            >
+          <ToggleGroup<'en' | 'zh'>
+            className="setting-segments"
+            value={[env.locale]}
+            deselectable={false}
+            aria-labelledby="studio-language-label"
+            onValueChange={(next) => {
+              const locale = next[0];
+              if (locale) setEnvironment({ locale });
+            }}
+          >
+            <Toggle value="en" lang="en">
               English
-            </button>
-            <button
-              type="button"
-              lang="zh-Hans"
-              aria-pressed={env.locale === 'zh'}
-              onClick={() => setEnvironment({ locale: 'zh' })}
-            >
+            </Toggle>
+            <Toggle value="zh" lang="zh-Hans">
               简体中文
-            </button>
-          </div>
+            </Toggle>
+          </ToggleGroup>
         </div>
         <div className="setting-row room-look-setting">
           <span id="studio-look-label">{t('Room color style', '房间色彩风格')}</span>
           <Select<RoomLook>
             labelId="studio-look-label"
+            side="bottom"
             value={env.roomLook}
             options={roomLooks.map((value) => ({ value, label: t(...roomLookLabels[value]) }))}
             onChange={(roomLook) => setEnvironment({ roomLook })}
@@ -108,50 +124,52 @@ function Settings({
           alt={t('Studio color preview', '工作室色彩预览')}
           style={{ filter: roomLookFilter(env.roomLook) }}
         />
-        <label>
-          <span>{t('Ceiling light at night', '夜间顶灯亮度')}</span>
-          <input
-            type="range"
+        <div className="setting-row">
+          <span id="studio-ceiling-label">{t('Ceiling light at night', '夜间顶灯亮度')}</span>
+          <Slider
+            className="os-slider"
             min={0}
             max={1}
             step={0.05}
             value={env.ceiling}
-            onChange={(event) => setEnvironment({ ceiling: Number(event.target.value) })}
+            aria-labelledby="studio-ceiling-label"
+            onValueChange={(ceiling) => setEnvironment({ ceiling })}
           />
-        </label>
-        <label>
-          <span>{t('Aura lighting', 'Aura 灯效')}</span>
-          <input
-            type="checkbox"
+        </div>
+        <div className="setting-row">
+          <span id="studio-aura-label">{t('Aura lighting', 'Aura 灯效')}</span>
+          <Switch
             className="os-switch"
             checked={env.aura}
-            onChange={(event) => setEnvironment({ aura: event.target.checked })}
+            aria-labelledby="studio-aura-label"
+            onCheckedChange={(aura) => setEnvironment({ aura })}
           />
-        </label>
-        <label>
-          <span>{t('Rain ambience', '环境雨声')}</span>
-          <input
-            type="checkbox"
+        </div>
+        <div className="setting-row">
+          <span id="studio-rain-label">{t('Rain ambience', '环境雨声')}</span>
+          <Switch
             className="os-switch"
             checked={env.rainAudio}
-            onChange={(event) => setEnvironment({ rainAudio: event.target.checked })}
+            aria-labelledby="studio-rain-label"
+            onCheckedChange={(rainAudio) => setEnvironment({ rainAudio })}
           />
-        </label>
-        <label>
-          <span>{t('Arcade sound', '街机音效')}</span>
-          <input
-            type="checkbox"
+        </div>
+        <div className="setting-row">
+          <span id="studio-arcade-label">{t('Arcade sound', '街机音效')}</span>
+          <Switch
             className="os-switch"
             checked={env.gameAudio}
-            onChange={(event) => setEnvironment({ gameAudio: event.target.checked })}
+            aria-labelledby="studio-arcade-label"
+            onCheckedChange={(gameAudio) => setEnvironment({ gameAudio })}
           />
-        </label>
+        </div>
       </div>
       <div className="setting-group">
         <div className="setting-row">
           <span id="studio-quality-label">{t('Render quality', '实时画质')}</span>
           <Select<Environment['quality'] | 'auto'>
             labelId="studio-quality-label"
+            side="top"
             value={env.automaticQuality ? 'auto' : env.quality}
             options={[
               { value: 'auto', label: t('Automatic', '自动') },
@@ -167,15 +185,15 @@ function Settings({
             }
           />
         </div>
-        <label>
-          <span>{t('Reduce motion', '减少动态效果')}</span>
-          <input
-            type="checkbox"
+        <div className="setting-row">
+          <span id="studio-motion-label">{t('Reduce motion', '减少动态效果')}</span>
+          <Switch
             className="os-switch"
             checked={env.reducedMotion}
-            onChange={(event) => setEnvironment({ reducedMotion: event.target.checked })}
+            aria-labelledby="studio-motion-label"
+            onCheckedChange={(reducedMotion) => setEnvironment({ reducedMotion })}
           />
-        </label>
+        </div>
       </div>
     </section>
   );
@@ -267,7 +285,9 @@ export default function Desktop({
   const [aboutOpen, setAboutOpen] = useState(false);
   const [clock, setClock] = useState(() => new Date());
   const surface = useRef<HTMLDivElement>(null);
+  const [surfaceEl, setSurfaceEl] = useState<HTMLDivElement | null>(null);
   const systemButton = useRef<HTMLButtonElement>(null);
+  const aboutClose = useRef<HTMLButtonElement>(null);
   const restoreKeyboardFocus = useRef(false);
   const hasBeenVisible = useRef(visible);
   const sequence = useRef(-1);
@@ -433,11 +453,11 @@ export default function Desktop({
   return (
     <div
       className="desktop"
-      ref={surface}
-      data-reduced-motion={reducedMotion}
-      onPointerDown={(event) => {
-        if (!(event.target as HTMLElement).closest('.menu-bar')) setSystemMenuOpen(false);
+      ref={(node) => {
+        surface.current = node;
+        setSurfaceEl(node);
       }}
+      data-reduced-motion={reducedMotion}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && (aboutOpen || systemMenuOpen)) {
           event.preventDefault();
@@ -460,68 +480,65 @@ export default function Desktop({
           inert={!visible || session !== 'unlocked'}
         >
           <div className="menu-bar">
-            <Tooltip text={systemMenuLabel} placement="bottom-start">
-              <button
-                ref={systemButton}
-                className="system-menu-button"
-                type="button"
-                aria-label={systemMenuLabel}
-                aria-expanded={systemMenuOpen}
-                onClick={() => setSystemMenuOpen(!systemMenuOpen)}
-              >
-                <FelixMark />
-              </button>
-            </Tooltip>
+            <Menu
+              open={systemMenuOpen}
+              modal={false}
+              container={surfaceEl ?? undefined}
+              onOpenChange={(nextOpen) => setSystemMenuOpen(nextOpen)}
+            >
+              <Tooltip text={systemMenuLabel} placement="bottom-start" disabled={systemMenuOpen}>
+                <MenuTrigger
+                  ref={systemButton}
+                  className="system-menu-button"
+                  aria-label={systemMenuLabel}
+                >
+                  <FelixMark />
+                </MenuTrigger>
+              </Tooltip>
+              <MenuContent className="menu-dropdown" side="bottom" align="start" sideOffset={3}>
+                <MenuItem
+                  value="about-felix-os"
+                  aria-haspopup="dialog"
+                  onSelect={() => {
+                    setSystemMenuOpen(false);
+                    setAboutOpen(true);
+                  }}
+                >
+                  {t('About Felix OS', '关于 Felix OS')}
+                </MenuItem>
+                <MenuItem value="settings" onSelect={() => open('settings')}>
+                  {t('System Settings…', '系统设置…')}
+                </MenuItem>
+                <MenuItem value="lock" onSelect={lock}>
+                  {t('Lock screen', '锁定屏幕')}
+                </MenuItem>
+                {onExit && (
+                  <MenuItem value="exit" onSelect={onExit}>
+                    {t('Return to studio', '返回工作室')}
+                  </MenuItem>
+                )}
+              </MenuContent>
+            </Menu>
             <strong>{active ? apps[active.id][locale] : 'Felix Studio'}</strong>
             <span className="menu-clock">
               <Wifi aria-hidden="true" />
               <span>{clockText}</span>
             </span>
             <Tooltip text={switchLanguageLabel} placement="bottom-end">
-              <button
-                type="button"
+              <Button
                 className="menu-language"
                 aria-label={switchLanguageLabel}
                 onClick={switchLanguage}
               >
                 <span>{locale === 'en' ? '中文' : 'EN'}</span>
-              </button>
+              </Button>
             </Tooltip>
             {onExit && (
               <Tooltip text={t('Return to studio (Esc)', '离开电脑（Esc）')} placement="bottom-end">
-                <button
-                  type="button"
-                  aria-label={t('Return to studio', '离开电脑')}
-                  onClick={onExit}
-                >
+                <Button aria-label={t('Return to studio', '离开电脑')} onClick={onExit}>
                   <X />
-                </button>
+                </Button>
               </Tooltip>
-            )}
-            {systemMenuOpen && (
-              <div className="menu-dropdown">
-                <button
-                  type="button"
-                  aria-haspopup="dialog"
-                  onClick={() => {
-                    setSystemMenuOpen(false);
-                    setAboutOpen(true);
-                  }}
-                >
-                  {t('About Felix OS', '关于 Felix OS')}
-                </button>
-                <button type="button" onClick={() => open('settings')}>
-                  {t('System Settings…', '系统设置…')}
-                </button>
-                <button type="button" onClick={lock}>
-                  {t('Lock screen', '锁定屏幕')}
-                </button>
-                {onExit && (
-                  <button type="button" onClick={onExit}>
-                    {t('Return to studio', '返回工作室')}
-                  </button>
-                )}
-              </div>
             )}
           </div>
           {displayedWindow && (
@@ -576,20 +593,17 @@ export default function Desktop({
                 }}
               >
                 <div className="traffic">
-                  <button
-                    type="button"
+                  <Button
                     className="close"
                     aria-label={t('Close ' + title, '关闭' + title)}
                     onClick={() => close(displayedWindow)}
                   />
-                  <button
-                    type="button"
+                  <Button
                     className="minimize"
                     aria-label={t('Minimize ' + title, '最小化' + title)}
                     onClick={() => patch(displayedWindow.id, { minimized: true })}
                   />
-                  <button
-                    type="button"
+                  <Button
                     className="zoom"
                     aria-label={
                       displayedWindow.maximized
@@ -638,12 +652,7 @@ export default function Desktop({
                   disabled={reducedMotion || lowPower || !visible}
                 >
                   <Tooltip text={title}>
-                    <button
-                      type="button"
-                      className="dock-button"
-                      aria-label={title}
-                      onClick={() => open(id)}
-                    >
+                    <Button className="dock-button" aria-label={title} onClick={() => open(id)}>
                       <span className="dock-label" aria-hidden="true">
                         {title}
                       </span>
@@ -651,35 +660,40 @@ export default function Desktop({
                         <Icon aria-hidden="true" />
                       </span>
                       <i className={openWindow?.id === id ? 'running' : ''} />
-                    </button>
+                    </Button>
                   </Tooltip>
                 </Magnet>
               );
             })}
           </nav>
-          {aboutOpen && (
-            <section
+          <Dialog
+            open={aboutOpen}
+            modal={false}
+            container={surfaceEl ?? undefined}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) closeAbout();
+            }}
+          >
+            <DialogContent
               className="os-about-dialog"
-              role="dialog"
-              aria-labelledby="os-about-name"
-              aria-describedby="os-about-version"
+              inline
+              initialFocus={() => aboutClose.current}
+              finalFocus={() => systemButton.current}
             >
-              <button
+              <DialogClose
+                ref={aboutClose}
                 className="os-about-close"
-                type="button"
-                autoFocus
                 aria-label={t('Close', '关闭')}
-                onClick={closeAbout}
               >
                 <X aria-hidden="true" />
-              </button>
+              </DialogClose>
               <div className="os-about-mark" aria-hidden="true">
                 <FelixMark />
               </div>
-              <h2 id="os-about-name">Felix OS</h2>
-              <p id="os-about-version">26.11</p>
-            </section>
-          )}
+              <DialogTitle id="os-about-name">Felix OS</DialogTitle>
+              <DialogDescription id="os-about-version">26.11</DialogDescription>
+            </DialogContent>
+          </Dialog>
         </div>
       )}
       {session !== 'unlocked' && (

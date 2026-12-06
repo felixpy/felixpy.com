@@ -33,7 +33,7 @@ test('room color styles change the rendered room and preserve the computer displ
   for (const name of ['Desk lamp', 'Workbench lamp', 'Tool board light']) {
     await expect(page.getByRole('checkbox', { name, exact: true })).toHaveCount(0);
   }
-  const aura = page.getByRole('checkbox', { name: 'Aura lighting', exact: true });
+  const aura = page.getByRole('switch', { name: 'Aura lighting', exact: true });
   const devices = () =>
     page.evaluate(() => {
       const { keyboard, mouse, speaker, caseLighting } = window.__studioReview!.lightLevels();
@@ -45,8 +45,8 @@ test('room color styles change the rendered room and preserve the computer displ
   await expect.poll(async () => Math.min(...(await devices()))).toBeGreaterThan(0);
   const heading = page.getByRole('heading', { name: 'Studio settings' });
   const preview = page.getByRole('img', { name: 'Studio color preview' });
-  const look = page.getByRole('button', { name: /^Room color style/ });
-  const quality = page.getByRole('button', { name: /^Render quality/ });
+  const look = page.getByRole('combobox', { name: /^Room color style/ });
+  const quality = page.getByRole('combobox', { name: /^Render quality/ });
   const settle = () =>
     page.evaluate(async () => {
       for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
@@ -109,7 +109,7 @@ test('settings migrate the room color style and preserve the selected look', asy
     await page.getByRole('button', { name: 'Settings', exact: true }).tap();
   }
   await openSettings();
-  const selector = page.getByRole('button', { name: /^Room color style/ });
+  const selector = page.getByRole('combobox', { name: /^Room color style/ });
   await expect(selector).toHaveAccessibleName('Room color style Cinematic');
   const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('felix-studio-v1')!));
   const preview = page.getByRole('img', { name: 'Studio color preview' });
@@ -150,7 +150,7 @@ test('settings migrate the room color style and preserve the selected look', asy
     .toBeGreaterThan(0);
   await expect.poll(stored).toMatchObject({ roomLook: 'cinematic', aura: false, ceiling: 0.35 });
   await page.getByRole('button', { name: '简体中文', exact: true }).tap();
-  await page.getByRole('button', { name: '房间色彩风格 电影感' }).tap();
+  await page.getByRole('combobox', { name: '房间色彩风格 电影感' }).tap();
   await expect(page.getByRole('listbox', { name: '房间色彩风格' }).getByRole('option')).toHaveText([
     '电影感',
     '原色',
