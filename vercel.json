@@ -32,5 +32,15 @@
       "destination": "https://felixpy.com/:path*",
       "permanent": true
     }
+  ],
+  "rewrites": [
+    {
+      "source": "/vitrine",
+      "destination": "https://vitrine.felixpy.com/vitrine/"
+    },
+    {
+      "source": "/vitrine/:path*",
+      "destination": "https://vitrine.felixpy.com/vitrine/:path*"
+    }
   ]
 }
