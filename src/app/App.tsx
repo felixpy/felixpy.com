@@ -241,7 +241,13 @@ export default function App({ prepareFonts }: { prepareFonts: () => Promise<unkn
         { 晴: 'Clear', 阴: 'Overcast', 雨: 'Rain', 雪: 'Snow' }[next.weather],
         next.weather,
       );
-      const daylight = next.night ? t('Night', '夜晚') : t('Day', '白天');
+      const phase = next.timeOfDay ?? (next.night ? 'night' : 'day');
+      const daylight = {
+        dawn: t('Dawn', '清晨'),
+        day: t('Day', '白天'),
+        dusk: t('Dusk', '黄昏'),
+        night: t('Night', '夜晚'),
+      }[phase];
       return [
         next.blinds ? t('Blinds lowered', '百叶已放下') : t('Blinds raised', '百叶已收起'),
         (environment.locale === 'en'

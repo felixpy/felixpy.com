@@ -4,6 +4,7 @@ import { box, group, mesh, random, tube, type XYZ } from './geometry';
 import { snowfall } from './snowfall';
 import { plasterUV, type Palette } from './materials';
 import { buildExterior } from './exterior';
+import { createAtmosphereState, updateAtmosphere } from './window-time';
 import { windowOpening } from './layout';
 import { sillBotanicals } from './sill-botanicals';
 import { buildRainGlass } from './rain-glass';
@@ -298,10 +299,8 @@ export function buildWindow(
   setBlinds(initial.blinds, initial.angle);
   let rainBlend = 0,
     snowBlend = 0;
-  const nightSky = new T.Color('#132947'),
-    daySky = new T.Color('#a5bfce'),
-    overcast = new T.Color('#697f92');
-  const skyTarget = new T.Color();
+  const windowAtmosphere = createAtmosphereState();
+  updateAtmosphere(windowAtmosphere, initial, 1);
   return {
     pane,
     unit,
@@ -312,16 +311,15 @@ export function buildWindow(
     update(env: Environment, delta: number, closeWindow = false) {
       const immediate = env.reducedMotion ? 1 : 1 - Math.exp(-delta * 7);
       const blinds = setBlinds(env.blinds, env.angle, immediate);
-      skyTarget.copy(env.night ? nightSky : env.weather === '晴' ? daySky : overcast);
-      if (env.season === '冬') skyTarget.lerp(new T.Color('#a1aaba'), 0.1);
-      sky.color.lerp(skyTarget, immediate);
+      updateAtmosphere(windowAtmosphere, env, immediate);
+      sky.color.lerp(windowAtmosphere.glassBackdrop, immediate);
       const change = env.reducedMotion ? 1 : 1 - Math.exp(-delta * 1.65);
       rainBlend = T.MathUtils.lerp(rainBlend, Number(env.weather === '雨'), change);
       snowBlend = T.MathUtils.lerp(snowBlend, Number(env.weather === '雪'), change);
       wetGlass.update(rainBlend, env.reducedMotion ? 0 : delta);
       exterior.update(env, delta, closeWindow);
       rain.object.visible = rainBlend > 0.012;
-      rain.object.material.opacity = rainBlend * (env.night ? 0.063 : 0.088);
+      rain.object.material.opacity = rainBlend * (0.088 - 0.025 * windowAtmosphere.nightMix);
       if (rain.object.visible) rain.update(env.reducedMotion ? 0 : delta);
       updateSnow(env, delta, snowBlend);
       tintLeaves(seasonalTint[env.season]);

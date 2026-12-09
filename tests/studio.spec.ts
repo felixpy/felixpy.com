@@ -28,7 +28,11 @@ import { editions } from '../src/content/books';
 
 test('Home can switch the ceiling in daylight and preserve its dimmer across sunset', () => {
   expect(initialEnvironment.ceiling).toBe(1);
-  const day = pressRemote({ ...initialEnvironment, ceiling: 0.35, aura: false }, 5);
+  // Key 5 cycles night -> dawn -> day -> dusk -> night
+  const dawn = pressRemote({ ...initialEnvironment, ceiling: 0.35, aura: false }, 5);
+  expect(dawn.timeOfDay).toBe('dawn');
+  const day = pressRemote(dawn, 5);
+  expect(day.timeOfDay).toBe('day');
   for (const { id } of homeLights) {
     const lit = toggleHomeLight(day, id);
     expect(
@@ -40,7 +44,11 @@ test('Home can switch the ceiling in daylight and preserve its dimmer across sun
   const lit = toggleHomeLight(day, 'ceilingLamp');
   expect(ceilingLightLevel(lit)).toBe(0.35);
   expect(ceilingLightLevel(toggleHomeLight(lit, 'ceilingLamp'))).toBe(0);
-  expect(ceilingLightLevel(pressRemote(day, 5))).toBe(0.35);
+  const dusk = pressRemote(day, 5);
+  expect(dusk.timeOfDay).toBe('dusk');
+  const night = pressRemote(dusk, 5);
+  expect(night.timeOfDay).toBe('night');
+  expect(ceilingLightLevel(night)).toBe(0.35);
   expect(ceilingLightLevel(toggleHomeLight({ ...day, ceiling: 0 }, 'ceilingLamp'))).toBe(
     initialEnvironment.ceiling,
   );
@@ -60,8 +68,14 @@ test('shuffle selects a different window scene and preserves the room settings',
 });
 
 test('the day and night key synchronizes the independently switched lights', () => {
-  const day = pressRemote({ ...initialEnvironment, ceiling: 0.42, lamp: false }, 5);
-  const night = pressRemote({ ...day, wallLamp: true, toolBoardLamp: true }, 5);
+  const dawn = pressRemote({ ...initialEnvironment, ceiling: 0.42, lamp: false }, 5);
+  const day = pressRemote(dawn, 5);
+  const dusk = pressRemote({ ...day, wallLamp: true, toolBoardLamp: true }, 5);
+  const night = pressRemote(dusk, 5);
+  expect(dawn.timeOfDay).toBe('dawn');
+  expect(day.timeOfDay).toBe('day');
+  expect(dusk.timeOfDay).toBe('dusk');
+  expect(night.timeOfDay).toBe('night');
   for (const key of [
     'lamp',
     'benchLamp',
@@ -74,8 +88,11 @@ test('the day and night key synchronizes the independently switched lights', () 
     expect(day[key]).toBe(false);
     expect(night[key]).toBe(true);
   }
+  expect(dusk.lamp).toBe(true);
+  expect(dusk.floorLamp).toBe(true);
+  expect(dusk.benchLamp).toBe(false);
   expect(night.ceiling).toBe(0.42);
-  expect(pressRemote({ ...day, ceiling: 0 }, 5).ceiling).toBeGreaterThan(0);
+  expect(pressRemote({ ...dusk, ceiling: 0 }, 5).ceiling).toBeGreaterThan(0);
   for (const aura of [true, false]) {
     let state = { ...initialEnvironment, aura };
     for (const key of [5, 5, 4, 5, 4]) {

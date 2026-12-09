@@ -1,8 +1,8 @@
-import type { Environment } from './environment';
+import type { Environment, TimeOfDay } from './environment';
 import { windowCities as places } from '../content/window-scenes';
 
 type City = Environment['city'];
-type LocalConditions = Pick<Environment, 'night' | 'season'>;
+type LocalConditions = Pick<Environment, 'timeOfDay' | 'night' | 'season'>;
 
 const clocks = Object.fromEntries(
   Object.entries(places).map(([city, { timezone }]) => [
@@ -21,7 +21,19 @@ export function localConditions(city: City, now = new Date()): LocalConditions {
   const month = Number(fields.find((field) => field.type === 'month')?.value);
   const hour = Number(fields.find((field) => field.type === 'hour')?.value);
   const season = month <= 2 || month === 12 ? '冬' : month <= 5 ? '春' : month <= 8 ? '夏' : '秋';
-  return { season, night: hour < (season === '冬' ? 7 : 6) || hour >= (season === '夏' ? 20 : 18) };
+  const dawnStart = season === '冬' ? 6 : 5;
+  const dawnEnd = season === '冬' ? 8 : 7;
+  const duskStart = season === '夏' ? 18 : season === '冬' ? 16 : 17;
+  const duskEnd = season === '夏' ? 20 : season === '冬' ? 18 : 19;
+  const timeOfDay: TimeOfDay =
+    hour >= dawnStart && hour < dawnEnd
+      ? 'dawn'
+      : hour >= dawnEnd && hour < duskStart
+        ? 'day'
+        : hour >= duskStart && hour < duskEnd
+          ? 'dusk'
+          : 'night';
+  return { season, timeOfDay, night: timeOfDay === 'night' };
 }
 
 export function weatherScene(code: number): Environment['weather'] {

@@ -1858,14 +1858,18 @@ function CameraRig(
     const ease = env.reducedMotion ? 1 : 1 - Math.exp(-delta * 10.5);
     const windowOcclusion = env.blinds ? (env.angle + 1) / 3 : 0;
     roomMaterials.current?.update(env, delta);
-    gl.toneMappingExposure = T.MathUtils.lerp(
-      gl.toneMappingExposure,
-      env.night ? 1.02 : 1.09,
-      ease,
-    );
-    const reflectionLevel = env.night
-      ? (0.13 + 0.35 * ceilingLightLevel(env)) * (1 - windowOcclusion * 0.14)
-      : (env.weather === '晴' ? 0.79 : 0.64) * (1 - windowOcclusion * 0.65);
+    const phase = env.timeOfDay ?? (env.night ? 'night' : 'day');
+    const targetExposure =
+      phase === 'night' ? 1.02 : phase === 'dusk' ? 1.04 : phase === 'dawn' ? 1.06 : 1.09;
+    gl.toneMappingExposure = T.MathUtils.lerp(gl.toneMappingExposure, targetExposure, ease);
+    const reflectionLevel =
+      phase === 'night'
+        ? (0.13 + 0.35 * ceilingLightLevel(env)) * (1 - windowOcclusion * 0.14)
+        : phase === 'dusk'
+          ? (env.weather === '晴' ? 0.44 : 0.36) * (1 - windowOcclusion * 0.52)
+          : phase === 'dawn'
+            ? (env.weather === '晴' ? 0.56 : 0.46) * (1 - windowOcclusion * 0.58)
+            : (env.weather === '晴' ? 0.79 : 0.64) * (1 - windowOcclusion * 0.65);
     scene.environmentIntensity = T.MathUtils.lerp(
       scene.environmentIntensity,
       reflectionLevel,

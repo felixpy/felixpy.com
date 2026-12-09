@@ -38,6 +38,7 @@ import { rearLoading } from './rear-loading';
 import { rocketModel } from './rocket';
 import { wallAtlas } from './travel-map';
 import { buildWindow } from './window';
+import { createAtmosphereState, updateAtmosphere } from './window-time';
 
 import { deskPad } from './desk-pad';
 import { developmentPhone } from './development-phone';
@@ -62,7 +63,7 @@ const windowButtons = [
   'Switch city',
   'Change weather',
   'Shuffle the window scene',
-  'Switch day or night',
+  'Switch time of day',
 ];
 
 function loadBitmapTexture(
@@ -1096,28 +1097,34 @@ export function* buildStudioSteps(
   windowLight.position.set(-3.4, 2.93, 1.86);
   windowLight.target.position.set(0.4, 1.08, -0.33);
   windowLight.castShadow = true;
-  windowLight.updateMatrixWorld();
-  windowLight.target.updateMatrixWorld();
-  windowLight.shadow.updateMatrices(windowLight);
-  const shadowView = windowLight.shadow.camera.matrixWorldInverse;
   const lightBounds = new T.Box3();
   const corner = new T.Vector3();
-  for (const x of [roomSize.west - 0.25, roomSize.east + 0.2])
-    for (const y of [-0.15, roomSize.ceiling + 0.2])
-      for (const z of [roomSize.north - 0.2, roomSize.south + 0.2])
-        lightBounds.expandByPoint(corner.set(x, y, z).applyMatrix4(shadowView));
-  Object.assign(windowLight.shadow.camera, {
-    left: lightBounds.min.x - 0.04,
-    right: lightBounds.max.x + 0.04,
-    top: lightBounds.max.y + 0.04,
-    bottom: lightBounds.min.y - 0.04,
-    near: Math.max(0.1, -lightBounds.max.z - 0.04),
-    far: -lightBounds.min.z + 0.04,
-  });
-  windowLight.shadow.camera.updateProjectionMatrix();
+  const fitWindowSunShadow = () => {
+    windowLight.updateMatrixWorld();
+    windowLight.target.updateMatrixWorld();
+    windowLight.shadow.updateMatrices(windowLight);
+    const shadowView = windowLight.shadow.camera.matrixWorldInverse;
+    lightBounds.makeEmpty();
+    for (const x of [roomSize.west - 0.25, roomSize.east + 0.2])
+      for (const y of [-0.15, roomSize.ceiling + 0.2])
+        for (const z of [roomSize.north - 0.2, roomSize.south + 0.2])
+          lightBounds.expandByPoint(corner.set(x, y, z).applyMatrix4(shadowView));
+    Object.assign(windowLight.shadow.camera, {
+      left: lightBounds.min.x - 0.04,
+      right: lightBounds.max.x + 0.04,
+      top: lightBounds.max.y + 0.04,
+      bottom: lightBounds.min.y - 0.04,
+      near: Math.max(0.1, -lightBounds.max.z - 0.04),
+      far: -lightBounds.min.z + 0.04,
+    });
+    windowLight.shadow.camera.updateProjectionMatrix();
+  };
+  fitWindowSunShadow();
   windowLight.shadow.mapSize.set(2048, 2048);
   windowLight.shadow.normalBias = 0.0025;
   windowLight.shadow.radius = 1.8;
+  const roomAtmosphere = createAtmosphereState();
+  updateAtmosphere(roomAtmosphere, initial, 1);
 
   const warm = new T.SpotLight('#ffbe83', 8, 3.2, 0.87, 0.86, 2);
   const deskShade = task.bulb;
@@ -1203,9 +1210,6 @@ export function* buildStudioSteps(
     if (updateWorld) drawers[index].updateWorldMatrix(true, true);
   }
   const buttonY = control.buttons.map((button) => button.position.y);
-  const night = new T.Color('#88b7e9'),
-    cloudy = new T.Color('#d5e4eb'),
-    sun = new T.Color('#ffeed3');
   let printLocale: Locale = 'en';
   return {
     root,
@@ -1450,21 +1454,26 @@ export function* buildStudioSteps(
           light.emissiveIntensity = dim(light.emissiveIntensity, env.aura ? 0.1 + gain * 2.45 : 0);
         }
       }
-      windowLight.intensity = dim(
-        windowLight.intensity,
-        !env.night && env.weather === '晴' ? 6.1 : 0,
-      );
-      windowLight.color.lerp(env.night ? night : env.weather === '晴' ? sun : cloudy, ease);
+      updateAtmosphere(roomAtmosphere, env, ease);
+      const sunMoved =
+        windowLight.position.distanceToSquared(roomAtmosphere.indoorSunPosition) > 1e-6 ||
+        windowLight.target.position.distanceToSquared(roomAtmosphere.indoorSunTarget) > 1e-6;
+      if (sunMoved) {
+        windowLight.position.copy(roomAtmosphere.indoorSunPosition);
+        windowLight.target.position.copy(roomAtmosphere.indoorSunTarget);
+        fitWindowSunShadow();
+      }
+      windowLight.intensity = dim(windowLight.intensity, roomAtmosphere.indoorSunIntensity);
+      windowLight.color.lerp(roomAtmosphere.sunColor, ease);
       windowLight.shadow.intensity = 1;
-      aperture.color.lerp(env.night ? night : cloudy, ease);
+      aperture.color.lerp(roomAtmosphere.apertureColor, ease);
       aperture.intensity = dim(
         aperture.intensity,
-        (env.night ? 0.55 : env.weather === '晴' ? 5.6 : env.weather === '雨' ? 3.5 : 4.8) *
-          (1 - blocked * 0.9),
+        roomAtmosphere.apertureIntensity * (1 - blocked * 0.9),
       );
       hemisphere.intensity = dim(
         hemisphere.intensity,
-        env.night ? 0.045 : 0.25 * (1 - blocked * 0.7),
+        roomAtmosphere.hemisphereIntensity * (env.night ? 1 : 1 - blocked * 0.7),
       );
       warm.intensity = dim(warm.intensity, env.lamp ? 7.1 : 0);
       task.emitter.emissiveIntensity = dim(task.emitter.emissiveIntensity, env.lamp ? 3.2 : 0.03);

@@ -7,9 +7,16 @@ export function isRoomLook(value: unknown): value is RoomLook {
   return roomLooks.some((look) => look === value);
 }
 
+export const timeOfDayOrder = ['dawn', 'day', 'dusk', 'night'] as const;
+export type TimeOfDay = (typeof timeOfDayOrder)[number];
+export function isTimeOfDay(value: unknown): value is TimeOfDay {
+  return timeOfDayOrder.some((phase) => phase === value);
+}
+
 export interface Environment {
   locale: Locale;
   roomLook: RoomLook;
+  timeOfDay: TimeOfDay;
   night: boolean;
   lamp: boolean;
   screenBar: boolean;
@@ -36,6 +43,7 @@ export interface Environment {
 export const initialEnvironment: Environment = {
   locale: 'en',
   roomLook: 'cinematic',
+  timeOfDay: 'night',
   night: true,
   lamp: true,
   screenBar: true,
@@ -71,31 +79,43 @@ export const remoteKeys = [
 const weather = ['晴', '阴', '雨', '雪'] as const;
 const scenes = cityOrder.flatMap((city) =>
   weather.flatMap((condition) =>
-    [false, true].map((night) => ({ city, weather: condition, night })),
+    timeOfDayOrder.map((timeOfDay) => ({
+      city,
+      weather: condition,
+      timeOfDay,
+      night: timeOfDay === 'night',
+    })),
   ),
 );
 
 export function applyDaylightLighting(
   environment: Environment,
-  night = environment.night,
+  target: boolean | TimeOfDay = environment.timeOfDay ?? (environment.night ? 'night' : 'day'),
 ): Environment {
+  const timeOfDay: TimeOfDay = typeof target === 'boolean' ? (target ? 'night' : 'day') : target;
+  const night = timeOfDay === 'night';
+  const dusk = timeOfDay === 'dusk';
   return {
     ...environment,
+    timeOfDay,
     night,
-    lamp: night,
-    screenBar: night,
+    lamp: night || dusk,
+    screenBar: night || dusk,
     benchLamp: night,
     toolBoardLamp: night,
     wallLamp: night,
-    pictureLamp: night,
-    floorLamp: night,
+    pictureLamp: night || dusk,
+    floorLamp: night || dusk,
     ceilingLamp: night,
     ceiling: night && environment.ceiling === 0 ? initialEnvironment.ceiling : environment.ceiling,
   };
 }
 
-export function switchDaylight(environment: Environment, night: boolean) {
-  return night === environment.night ? environment : applyDaylightLighting(environment, night);
+export function switchDaylight(environment: Environment, target: boolean | TimeOfDay) {
+  const nextPhase: TimeOfDay = typeof target === 'boolean' ? (target ? 'night' : 'day') : target;
+  return nextPhase === environment.timeOfDay && (nextPhase === 'night') === environment.night
+    ? environment
+    : applyDaylightLighting(environment, nextPhase);
 }
 
 export function pressRemote(environment: Environment, key: number): Environment {
@@ -121,13 +141,17 @@ export function pressRemote(environment: Environment, key: number): Environment 
         (scene) =>
           scene.city !== environment.city ||
           scene.weather !== environment.weather ||
-          scene.night !== environment.night,
+          scene.timeOfDay !== environment.timeOfDay,
       );
       const scene = alternatives[Math.floor(Math.random() * alternatives.length)];
-      return { ...switchDaylight(environment, scene.night), ...scene };
+      return { ...switchDaylight(environment, scene.timeOfDay), ...scene };
     }
-    case 5:
-      return applyDaylightLighting(environment, !environment.night);
+    case 5: {
+      const currentPhase = environment.timeOfDay ?? (environment.night ? 'night' : 'day');
+      const nextPhase =
+        timeOfDayOrder[(timeOfDayOrder.indexOf(currentPhase) + 1) % timeOfDayOrder.length];
+      return applyDaylightLighting(environment, nextPhase);
+    }
     default:
       return environment;
   }
