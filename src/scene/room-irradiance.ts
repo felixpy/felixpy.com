@@ -211,18 +211,30 @@ export function roomIrradiance(signal: AbortSignal) {
   const select = (env: Environment) => {
     const coverage = env.blinds ? [0.24, 0.54, 1][env.angle] : 0;
     const sun = env.weather === '晴';
-    const sky = env.night
-      ? 0.1
-      : sun
-        ? 1.65
-        : env.weather === '雨'
-          ? 1.65
-          : env.weather === '雪'
-            ? 2.55
-            : 2.2;
+    const phase = env.timeOfDay ?? (env.night ? 'night' : 'day');
+    const sky =
+      phase === 'night'
+        ? 0.1
+        : phase === 'dusk'
+          ? sun
+            ? 0.72
+            : 0.65
+          : phase === 'dawn'
+            ? sun
+              ? 0.95
+              : 0.9
+            : sun
+              ? 1.65
+              : env.weather === '雨'
+                ? 1.65
+                : env.weather === '雪'
+                  ? 2.55
+                  : 2.2;
+    const sunWeight =
+      phase === 'night' || !sun ? 0 : phase === 'dusk' ? 1.12 : phase === 'dawn' ? 1.02 : 1.73;
     const next = [
       sky * (1 - 0.79 * coverage),
-      env.night || !sun ? 0 : 1.73 * (1 - 0.95 * coverage),
+      sunWeight * (1 - 0.95 * coverage),
       1.3 * ceilingLightLevel(env),
       env.lamp ? 2.22 : 0,
       env.benchLamp ? 0.82 : 0,

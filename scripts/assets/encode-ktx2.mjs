@@ -44,14 +44,14 @@ function isExcluded(relPath) {
 }
 
 export function classifyTexture(relPath) {
-  if (EXPLICIT_HIGH_QUALITY_SRGB.has(relPath)) {
-    return 'srgb-uastc';
-  }
   if (EXPLICIT_NORMAL_MAPS.has(relPath) || /-normal\.[^.]+$/i.test(relPath)) {
     return 'normal';
   }
   if (EXPLICIT_LINEAR_MAPS.has(relPath) || /-rough(?:ness)?\.[^.]+$/i.test(relPath)) {
     return 'linear';
+  }
+  if (EXPLICIT_HIGH_QUALITY_SRGB.has(relPath)) {
+    return 'srgb-uastc';
   }
   return 'srgb';
 }
@@ -134,6 +134,7 @@ function toktxArgsFor(relPath, role) {
       'linear',
     ];
   }
+  const qlevel = relPath.startsWith('panoramas/mpi/') ? '230' : '185';
   return [
     '--t2',
     '--encode',
@@ -141,7 +142,7 @@ function toktxArgsFor(relPath, role) {
     '--clevel',
     '4',
     '--qlevel',
-    '185',
+    qlevel,
     '--genmipmap',
     originFlag,
     '--assign_oetf',
