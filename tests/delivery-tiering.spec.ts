@@ -77,7 +77,7 @@ test('fixture reflections load pre-baked PMREM cubemaps and studioReflections su
   expect(result.compiledPmremPrograms).toBe(0);
 });
 
-test('5K panoramas load at 2.5K in room view and upgrade cleanly on close-up window inspection', async ({
+test('4K MPI city packs load only the active city on boot and switch cities cleanly', async ({
   page,
 }) => {
   const requests: string[] = [];
@@ -103,6 +103,7 @@ test('5K panoramas load at 2.5K in room view and upgrade cleanly on close-up win
     const env = {
       ...initialEnvironment,
       city: '上海' as const,
+      timeOfDay: 'day' as const,
       night: false,
       weather: '阴' as const,
       reducedMotion: true,
@@ -119,25 +120,33 @@ test('5K panoramas load at 2.5K in room view and upgrade cleanly on close-up win
       import('three').BufferGeometry,
       import('three').ShaderMaterial
     >;
-    const roomSrc = new URL(plate.material.uniforms.photoA.value.image.src).pathname;
-    // Now trigger close-up window inspection upgrade to 5K
-    exterior.update(env, 0, true);
+    const shanghaiFg = new URL(plate.material.uniforms.fgDay.value.image.src).pathname;
+    const shanghaiMid = new URL(plate.material.uniforms.midDay.value.image.src).pathname;
+    const shanghaiNormal = new URL(plate.material.uniforms.fgNormal.value.image.src).pathname;
+
+    // Switch to New York and wait for its MPI layers to bind
+    const nyEnv = { ...env, city: '纽约' as const };
+    exterior.update(nyEnv, 0, false);
     await new Promise<void>((resolve) => {
       const check = () => {
-        exterior.update(env, 0, true);
-        const cur = new URL(plate.material.uniforms.photoA.value.image.src).pathname;
-        if (cur.endsWith('/shanghai-day.webp')) resolve();
+        exterior.update(nyEnv, 0.25, false);
+        const cur = plate.material.uniforms.fgDay.value?.image?.src
+          ? new URL(plate.material.uniforms.fgDay.value.image.src).pathname
+          : '';
+        if (cur.endsWith('/new-york-fg-day.webp')) resolve();
         else setTimeout(check, 25);
       };
       check();
     });
-    const closeSrc = new URL(plate.material.uniforms.photoA.value.image.src).pathname;
-    return { roomSrc, closeSrc };
+    const nyFg = new URL(plate.material.uniforms.fgDay.value.image.src).pathname;
+    return { shanghaiFg, shanghaiMid, shanghaiNormal, nyFg };
   });
   expect(assets).toEqual({
-    roomSrc: '/media/panoramas/shanghai-day-room.webp',
-    closeSrc: '/media/panoramas/shanghai-day.webp',
+    shanghaiFg: '/media/panoramas/mpi/shanghai-fg-day.webp',
+    shanghaiMid: '/media/panoramas/mpi/shanghai-mid-day.webp',
+    shanghaiNormal: '/media/panoramas/mpi/shanghai-fg-normal.webp',
+    nyFg: '/media/panoramas/mpi/new-york-fg-day.webp',
   });
-  expect(requests).toContain('/media/panoramas/shanghai-day-room.webp');
-  expect(requests).toContain('/media/panoramas/shanghai-day.webp');
+  expect(requests).toContain('/media/panoramas/mpi/shanghai-fg-day.webp');
+  expect(requests).toContain('/media/panoramas/mpi/new-york-fg-day.webp');
 });
