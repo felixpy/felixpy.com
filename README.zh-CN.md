@@ -8,7 +8,7 @@
 [![Node.js 24+](https://img.shields.io/badge/Node.js-24%2B-3b5b4c?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Three.js](https://img.shields.io/badge/Three.js-333f55?logo=threedotjs&logoColor=white)](https://threejs.org/)
 
-Felix Yang 的个人网站，以互动 3D 工作室为主。房间使用 React、Three.js 和 React Three Fiber 在浏览器中渲染。手机等窄屏设备会直接打开个人主页。
+Felix Yang 的个人网站，以互动 3D 工作室为主。房间使用 React、Three.js 和 React Three Fiber 在桌面端和移动端浏览器中渲染，WebGL 2 不可用时回退到个人主页。
 
 ![上海工作室的白蜡木家具、48 英寸 LG 显示器、Mac Studio 和侧透 ROG 主机](docs/images/felix-studio-overview.png)
 
@@ -50,19 +50,19 @@ npm test
 
 ## 目录
 
-| 路径              | 职责                                          |
-| ----------------- | --------------------------------------------- |
-| `src/app/`        | 网站入口、加载界面、浏览器偏好和实时天气      |
-| `src/content/`    | 个人资料、旅行说明和双语内容                  |
-| `src/desktop/`    | 屏内桌面、个人页、音乐库和播放逻辑、街机游戏  |
-| `src/scene/`      | 房间建模、材质、灯光、机位和交互              |
-| `src/spectral/`   | Spectral 样式、共用 Shader 渲染器和片元着色器 |
-| `public/media/`   | 按用途归类的网站运行素材                      |
-| `scripts/assets/` | 字体、地图和深度图的可选构建工具              |
-| `scripts/build/`  | 静态站点构建和已验收模型的发布打包            |
-| `tests/`          | 模型和浏览器回归测试                          |
+| 路径              | 职责                                            |
+| ----------------- | ----------------------------------------------- |
+| `src/app/`        | 网站入口、加载界面、浏览器偏好和实时天气        |
+| `src/content/`    | 个人资料、旅行说明和双语内容                    |
+| `src/desktop/`    | 屏内桌面、个人页、音乐库和播放逻辑、街机游戏    |
+| `src/scene/`      | 房间建模、材质、灯光、机位和交互                |
+| `src/spectral/`   | Spectral 样式、共用 Shader 渲染器和片元着色器   |
+| `public/media/`   | 按用途归类的网站运行素材                        |
+| `scripts/assets/` | 字体、地图、KTX2、GLB 和窗外 MPI 的可选素材工具 |
+| `scripts/build/`  | 静态站点构建和已验收模型的发布打包              |
+| `tests/`          | 模型和浏览器回归测试                            |
 
-网站使用已验收的导出资源构建。可编辑的 Blender 场景、参考图、导出工具和建模历史随美术工程保存。构建网站只需 Node.js。代码归属、模型分包和验收方式见[架构说明](docs/architecture.md)。
+网站使用已验收的导出资源构建。可编辑的 Blender 场景、参考图、导出工具和建模历史随美术工程保存。构建网站只需 Node.js。渲染目标与性能护栏见[性能标准](docs/performance-standards.md)。
 
 ## 参与贡献
 
