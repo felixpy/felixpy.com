@@ -23,6 +23,8 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: node scripts/git/check-commit.mjs --message "$PR_TITLE"
       - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
       - run: npm run build
       - name: Verify preinstalled Chrome
         run: google-chrome --version

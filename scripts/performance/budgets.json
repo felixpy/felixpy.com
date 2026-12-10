@@ -1,0 +1,35 @@
+{
+  "hardwareTargets": {
+    "rtx4090Native4k": {
+      "resolution": [3840, 2160],
+      "quality": "high",
+      "nominalFps": 144,
+      "minAverageFps": 136.8,
+      "frameBudgetMs": 6.94,
+      "cpuP95BudgetMs": 4.5,
+      "gpuP95BudgetMs": 5.8,
+      "presentedP95Ms": 7.2,
+      "presentedP99Ms": 7.5
+    },
+    "intelUhd770Native1080p": {
+      "resolution": [1920, 1080],
+      "quality": "low",
+      "nominalFps": 30,
+      "minAverageFps": 28.5,
+      "stretchFps": 60,
+      "frameBudgetMs": 33.33,
+      "cpuP95BudgetMs": 20,
+      "gpuP95BudgetMs": 28,
+      "presentedP95Ms": 34.0,
+      "presentedP99Ms": 35.0
+    }
+  },
+  "ratchets": {
+    "maxRectAreaLights": 0,
+    "maxDeskDrawCalls4k": 550,
+    "maxCompiledPrograms4k": 100,
+    "maxPostPrewarmNewShaders": 0,
+    "maxPostPrewarmFramesOver50Ms": 0,
+    "maxWarmImmutableHttp304s": 0
+  }
+}

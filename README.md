@@ -8,7 +8,7 @@
 [![Node.js 24+](https://img.shields.io/badge/Node.js-24%2B-3b5b4c?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Three.js](https://img.shields.io/badge/Three.js-333f55?logo=threedotjs&logoColor=white)](https://threejs.org/)
 
-Felix Yang’s personal site, built around an interactive 3D studio. The room runs in the browser with React, Three.js, and React Three Fiber. Phones and other compact screens open the personal profile directly.
+Felix Yang’s personal site, built around an interactive 3D studio. The room runs in the browser with React, Three.js, and React Three Fiber across desktop and mobile devices, falling back to the personal profile if WebGL 2 is unavailable.
 
 ![The 48-inch LG display, Mac Studio and glass-sided ROG workstation in Felix’s ash-furnished Shanghai studio](docs/images/felix-studio-overview.png)
 
@@ -58,11 +58,11 @@ Run `npm ci` and `npm run build` from the repository root, then publish `dist/` 
 | `src/scene/`      | Room geometry, materials, lighting, cameras, and interactions   |
 | `src/spectral/`   | Spectral styles, shared shader renderer, and fragment shaders   |
 | `public/media/`   | Runtime media grouped by use                                    |
-| `scripts/assets/` | Optional font, map, and depth-map build tools                   |
+| `scripts/assets/` | Optional font, map, KTX2, GLB, and window MPI asset tools       |
 | `scripts/build/`  | Static-site generation and delivery of reviewed model exports   |
 | `tests/`          | Model and browser regression checks                             |
 
-This repository builds the website from reviewed exports. The art workspace holds the editable Blender scenes, reference images, export tools and modeling history. The web build runs with Node.js alone. See the [architecture guide](docs/architecture.md) for code ownership, asset delivery and verification.
+This repository builds the website from reviewed exports. The art workspace holds the editable Blender scenes, reference images, export tools and modeling history. The web build runs with Node.js alone. See [performance standards](docs/performance-standards.md) for rendering targets and guardrails.
 
 ## Contribute
 

@@ -1,45 +1,119 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { expect, test } from '@playwright/test';
 
-function collectTsFiles(dir: string): string[] {
+function collectFiles(dir: string, matcher: (name: string) => boolean): string[] {
   const entries = readdirSync(dir, { withFileTypes: true });
   const files: string[] = [];
   for (const entry of entries) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === 'review') continue;
-      files.push(...collectTsFiles(full));
-    } else if (entry.isFile() && /\.tsx?$/.test(entry.name)) {
+      files.push(...collectFiles(full, matcher));
+    } else if (entry.isFile() && matcher(entry.name)) {
       files.push(full);
     }
   }
   return files;
 }
 
-test('scene modules do not instantiate RectAreaLight and pair every onBeforeCompile with customProgramCacheKey', () => {
+function collectTsFiles(dir: string): string[] {
+  return collectFiles(dir, (name) => /\.tsx?$/.test(name));
+}
+
+test('scene modules enforce shader, lighting, shadow, PMREM, scissor, and post-processing guardrails', () => {
   const files = collectTsFiles('src/scene');
   const rectLightFiles: string[] = [];
   const missingCacheKey: string[] = [];
+  const autoShadowFiles: string[] = [];
+  const unexpectedPmremFiles: string[] = [];
+  const missingPhysicalDefineDelete: string[] = [];
+  const badScissorFiles: string[] = [];
+  const unexpectedGtaoFiles: string[] = [];
+  const unexpectedUnrollFiles: string[] = [];
 
   for (const file of files) {
+    const rel = relative(process.cwd(), file).replaceAll('\\', '/');
     const source = readFileSync(file, 'utf8');
+
     if (/\bnew\s+(?:T\.)?RectAreaLight\b/.test(source)) {
-      rectLightFiles.push(file);
+      rectLightFiles.push(rel);
     }
+
     const compileCount = (source.match(/\.onBeforeCompile\s*=(?!=)/g) ?? []).length;
     if (compileCount > 0) {
       const cacheKeyCount = (source.match(/\.customProgramCacheKey\s*=(?!=)/g) ?? []).length;
       if (cacheKeyCount < compileCount) {
         missingCacheKey.push(
-          `${file} (${compileCount} onBeforeCompile, ${cacheKeyCount} customProgramCacheKey)`,
+          `${rel} (${compileCount} onBeforeCompile, ${cacheKeyCount} customProgramCacheKey)`,
         );
       }
+    }
+
+    if (/\.(?:shadowMap|shadow)\.autoUpdate\s*=\s*true\b/.test(source)) {
+      autoShadowFiles.push(rel);
+    }
+
+    if (/\bfromEquirectangular\s*\(/.test(source) && rel !== 'src/scene/reflections.ts') {
+      unexpectedPmremFiles.push(rel);
+    }
+
+    if (
+      /['"]isMeshPhysicalMaterial['"]|\.isMeshPhysicalMaterial\s*=\s*false/.test(source) &&
+      !/delete\s+\w+\.defines\.PHYSICAL\b/.test(source)
+    ) {
+      missingPhysicalDefineDelete.push(rel);
+    }
+
+    if (/\bsetScissor\s*\(/.test(source) && /\bgetDrawingBufferSize\s*\(/.test(source)) {
+      badScissorFiles.push(rel);
+    }
+
+    if (
+      /\bGTAOPass\b/.test(source) &&
+      rel !== 'src/scene/Finish.tsx' &&
+      rel !== 'src/scene/room-occlusion.ts'
+    ) {
+      unexpectedGtaoFiles.push(rel);
+    }
+
+    if (/#pragma\s+unroll_loop/.test(source) && rel !== 'src/scene/room-visibility.ts') {
+      unexpectedUnrollFiles.push(rel);
     }
   }
 
   expect(rectLightFiles).toEqual([]);
   expect(missingCacheKey).toEqual([]);
+  expect(autoShadowFiles).toEqual([]);
+  expect(unexpectedPmremFiles).toEqual([]);
+  expect(missingPhysicalDefineDelete).toEqual([]);
+  expect(badScissorFiles).toEqual([]);
+  expect(unexpectedGtaoFiles).toEqual([]);
+  expect(unexpectedUnrollFiles).toEqual([]);
+});
+
+test('public/media contains no duplicate decimated *-room.glb models or stale 2D lightmaps', () => {
+  const allowedRoomSplits = new Set(['public/media/models/mac-studio-m5-ultra-room.glb']);
+  const mediaFiles = collectFiles('public/media', () => true).map((file) =>
+    relative(process.cwd(), file).replaceAll('\\', '/'),
+  );
+
+  const forbiddenRoomGlbs = mediaFiles.filter(
+    (file) => file.endsWith('-room.glb') && !allowedRoomSplits.has(file),
+  );
+  const forbiddenLightmaps = mediaFiles.filter((file) => /lightmap/i.test(file));
+
+  expect(forbiddenRoomGlbs).toEqual([]);
+  expect(forbiddenLightmaps).toEqual([]);
+});
+
+test('performance budget ratchets remain locked in scripts/performance/budgets.json', () => {
+  const budgets = JSON.parse(readFileSync('scripts/performance/budgets.json', 'utf8'));
+  expect(budgets.ratchets.maxRectAreaLights).toBe(0);
+  expect(budgets.ratchets.maxDeskDrawCalls4k).toBeLessThanOrEqual(550);
+  expect(budgets.ratchets.maxCompiledPrograms4k).toBeLessThanOrEqual(100);
+  expect(budgets.ratchets.maxPostPrewarmNewShaders).toBe(0);
+  expect(budgets.ratchets.maxWarmImmutableHttp304s).toBe(0);
 });
 
 test('bookshelf recessed linear light stays inside the left cabinet stile and out of the book bay', async ({
