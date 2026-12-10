@@ -116,6 +116,14 @@ test('all relative local file links in tracked repository markdown docs resolve 
   expect(broken).toEqual([]);
 });
 
+test('package-lock.json only references the public npm registry', () => {
+  const lockfile = readFileSync('package-lock.json', 'utf8');
+  const privateUrls = [...lockfile.matchAll(/"resolved":\s*"([^"]+)"/g)]
+    .map((m) => m[1])
+    .filter((url) => !url.startsWith('https://registry.npmjs.org/'));
+  expect(privateUrls).toEqual([]);
+});
+
 test('initial locale defaults to English and felix-studio-v1 storage stays backwards compatible', async ({
   page,
 }) => {
