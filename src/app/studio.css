@@ -562,12 +562,16 @@ button:disabled {
     border-color 0.18s ease,
     color 0.18s ease;
 }
+.studio-portal-row + .studio-portal-row {
+  border-top: none;
+}
 .studio-portal-sheet .studio-portal-row {
   min-height: 52px;
   padding: 13px 2px;
 }
 .studio-portal-row:hover {
   border-top-color: #c5eaf34f;
+  border-bottom-color: #c5eaf34f;
   color: #ffffff;
 }
 .studio-portal-row-title {
