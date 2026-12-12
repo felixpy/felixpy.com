@@ -11,6 +11,7 @@ Felix Yang uses the handle felixpy on GitHub and gofelixpy on X and Instagram. H
 ## Studio
 
 - [Felix Studio](https://felixpy.com/): The interactive 3D workspace.
+- [Vitrine](https://felixpy.com/vitrine): Interactive WebGPU 3D works, procedural TSL shaders, and open-source 3D agent skills.
 - [Felix Studio source](https://github.com/felixpy/felixpy.com): Source code and project documentation.
 
 ## Public profiles

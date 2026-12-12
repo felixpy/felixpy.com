@@ -50,6 +50,13 @@ function PortalLinks({ locale }: { locale: Locale }) {
           <ArrowUpRight className="studio-portal-arrow" aria-hidden="true" size={16} />
         </span>
       </a>
+      <a className="studio-portal-row" href="/vitrine" target="_blank" rel="noopener noreferrer">
+        <span className="studio-portal-row-title">Vitrine</span>
+        <span className="studio-portal-row-meta">
+          <span className="studio-portal-path">/vitrine</span>
+          <ArrowUpRight className="studio-portal-arrow" aria-hidden="true" size={16} />
+        </span>
+      </a>
 
       <div className="studio-portal-socials">
         {profileLinks.map((link) => (

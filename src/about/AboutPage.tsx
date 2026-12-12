@@ -35,6 +35,9 @@ export default function AboutPage() {
           </a>
           <nav className="about-nav" aria-label="Primary">
             <a href="/">Home</a>
+            <a href="/vitrine" target="_blank" rel="noopener noreferrer">
+              Vitrine
+            </a>
             <a className="about-nav-active" href={copy.path} aria-current="page">
               About
             </a>

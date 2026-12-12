@@ -105,6 +105,13 @@ export const aboutPage = {
     },
     {
       num: '05',
+      title: 'Vitrine',
+      note: 'Interactive WebGPU 3D works & TSL shaders',
+      domain: 'felixpy.com/vitrine',
+      href: '/vitrine',
+    },
+    {
+      num: '06',
       title: 'Felix Studio',
       note: 'Open-source 3D studio in React & Three.js',
       domain: 'github.com/felixpy/felixpy.com',
