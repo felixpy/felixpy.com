@@ -34,8 +34,11 @@ test('the static English About page exposes biography, real links, and canonical
   await expect(flagshipLinks.nth(0)).toHaveAttribute('href', 'https://x.com/gofelixpy');
   await expect(flagshipLinks.nth(1)).toHaveAttribute('href', 'https://github.com/felixpy');
 
+  const primaryNavVitrine = page.locator('.about-nav a[href="/vitrine"]');
+  await expect(primaryNavVitrine).toHaveAttribute('target', '_blank');
+
   const additionalLinks = page.locator('.about-link-row');
-  await expect(additionalLinks).toHaveCount(3);
+  await expect(additionalLinks).toHaveCount(4);
   await expect(additionalLinks.nth(0)).toHaveAttribute(
     'href',
     'https://www.instagram.com/gofelixpy/',
@@ -44,7 +47,9 @@ test('the static English About page exposes biography, real links, and canonical
     'href',
     'https://www.facebook.com/felixpy.1993',
   );
-  await expect(additionalLinks.nth(2)).toHaveAttribute(
+  await expect(additionalLinks.nth(2)).toHaveAttribute('href', '/vitrine');
+  await expect(additionalLinks.nth(2)).toHaveAttribute('target', '_blank');
+  await expect(additionalLinks.nth(3)).toHaveAttribute(
     'href',
     'https://github.com/felixpy/felixpy.com',
   );
@@ -61,12 +66,14 @@ test('the static English About page exposes biography, real links, and canonical
   expect(sitemap.ok()).toBe(true);
   const urls = await sitemap.text();
   expect(urls).toContain('https://felixpy.com/about');
+  expect(urls).toContain('https://felixpy.com/vitrine');
   expect(urls).not.toContain('/zh/about');
   const robots = await request.get('/robots.txt');
   expect(await robots.text()).toContain('Sitemap: https://felixpy.com/sitemap.xml');
   const llms = await request.get('/llms.txt');
   const llmsText = await llms.text();
   expect(llmsText).toContain('https://felixpy.com/about');
+  expect(llmsText).toContain('https://felixpy.com/vitrine');
   expect(llmsText).toContain('https://www.instagram.com/gofelixpy/');
   expect(llmsText).toContain('https://www.facebook.com/felixpy.1993');
 });
