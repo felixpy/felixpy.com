@@ -589,9 +589,20 @@ test('mobile exposes a 44px sound toggle that mutes and unlocks m4a studio music
   const portalPanel = page.locator('[data-studio-portal]');
   await expect(portalPanel).toBeVisible();
   await expect(portalPanel.getByRole('link', { name: /About/ })).toHaveAttribute('href', '/about');
-  const vitrinePortalLink = portalPanel.getByRole('link', { name: /Vitrine/ });
+  const vitrinePortalLink = portalPanel.getByRole('link', {
+    name: 'Vitrine Interactive 3D gallery',
+  });
   await expect(vitrinePortalLink).toHaveAttribute('href', '/vitrine');
   await expect(vitrinePortalLink).toHaveAttribute('target', '_blank');
+  const tailfinPortalLink = portalPanel.getByRole('link', {
+    name: 'Tailfin Open-source flight simulator',
+  });
+  await expect(tailfinPortalLink).toHaveAttribute('href', 'https://github.com/felixpy/tailfin');
+  await expect(tailfinPortalLink).toHaveAttribute('target', '_blank');
+  await expect(tailfinPortalLink).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(tailfinPortalLink).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 568, height: 320 });
+  await expect(portalPanel.getByRole('link', { name: 'Facebook' })).toBeInViewport({ ratio: 1 });
   await page.keyboard.press('Escape');
   await expect(portalPanel).toBeHidden();
 });

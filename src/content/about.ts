@@ -1,4 +1,4 @@
-import { biography, publicProfiles } from './profile.ts';
+import { biography, projectLinks, publicProfiles } from './profile.ts';
 
 export const siteOrigin = 'https://felixpy.com';
 export const shareImage = '/media/graphics/felix-studio-preview.jpg';
@@ -23,7 +23,6 @@ export type AboutFlagshipLink = {
 };
 
 export type AboutIndexLink = {
-  num: string;
   title: string;
   note: string;
   domain: string;
@@ -90,28 +89,19 @@ export const aboutPage = {
   ] satisfies readonly AboutFlagshipLink[],
   additionalLinks: [
     {
-      num: '03',
       title: 'Instagram',
       note: 'Photography & visual notes',
       domain: 'instagram.com/gofelixpy',
       href: publicProfiles.instagram,
     },
     {
-      num: '04',
       title: 'Facebook',
       note: 'Personal updates & posts',
       domain: 'facebook.com/felixpy.1993',
       href: publicProfiles.facebook,
     },
+    ...projectLinks,
     {
-      num: '05',
-      title: 'Vitrine',
-      note: 'Interactive WebGPU 3D works & TSL shaders',
-      domain: 'felixpy.com/vitrine',
-      href: '/vitrine',
-    },
-    {
-      num: '06',
       title: 'Felix Studio',
       note: 'Open-source 3D studio in React & Three.js',
       domain: 'github.com/felixpy/felixpy.com',

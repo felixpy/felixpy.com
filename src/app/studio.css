@@ -412,7 +412,8 @@ button:disabled {
 .studio-portal-panel {
   z-index: 31;
   padding: 18px 18px 16px;
-  overflow: hidden;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   border: 1px solid #c5eaf330;
   background: linear-gradient(160deg, #0d1b26ee 0%, #071018f2 64%, #09131cee 100%);
   color: #eef4f7;
@@ -430,6 +431,7 @@ button:disabled {
 /* Desktop VR spatial projection popover */
 .studio-portal-popover {
   width: min(300px, calc(100vw - 32px));
+  max-height: var(--available-height, calc(100dvh - 32px));
   border-radius: 18px;
   transform-origin: 48px calc(100% + 36px);
   will-change: transform, opacity, filter;
@@ -466,6 +468,7 @@ button:disabled {
   bottom: 0;
   left: 50%;
   width: min(440px, 100%);
+  max-height: calc(100dvh - max(8px, env(safe-area-inset-top)));
   margin: 0;
   padding: 10px 20px max(22px, calc(env(safe-area-inset-bottom) + 14px));
   border-bottom: 0;
@@ -584,11 +587,9 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-.studio-portal-path {
-  font-family: 'IBM Plex Mono', ui-monospace, monospace;
-  font-size: 12px;
-  color: #82a4b8;
+  font-size: 12.5px;
+  text-align: right;
+  color: #9db9c9;
   transition: color 0.18s ease;
 }
 .studio-portal-arrow {
@@ -596,10 +597,13 @@ button:disabled {
   color: #c5eaf3;
   transition: transform 0.18s ease;
 }
-.studio-portal-row:hover .studio-portal-path {
+.studio-portal-row:hover .studio-portal-row-meta {
   color: #c5eaf3;
 }
 .studio-portal-row:hover .studio-portal-arrow {
+  transform: translateX(2px);
+}
+.studio-portal-row[target='_blank']:hover .studio-portal-arrow {
   transform: translate(2px, -2px);
 }
 .studio-portal-socials {
@@ -661,6 +665,24 @@ button:disabled {
 }
 .studio-portal-chip:hover .studio-portal-chip-arrow {
   color: #c5eaf3;
+}
+@media (max-height: 380px) {
+  .studio-portal-sheet {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .studio-portal-handle {
+    display: none;
+  }
+  .studio-portal-sheet .studio-portal-head {
+    padding-bottom: 8px;
+  }
+  .studio-portal-sheet .studio-portal-row {
+    min-height: 44px;
+    padding-block: 6px;
+  }
+  .studio-portal-sheet .studio-portal-socials {
+    padding-top: 8px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .studio-portal-panel,

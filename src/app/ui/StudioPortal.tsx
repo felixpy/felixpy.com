@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ArrowUpRight, Compass, X } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Compass, X } from 'lucide-react';
 import { siFacebook, siGithub, siInstagram, siX, type SimpleIcon } from 'simple-icons';
-import { publicProfiles } from '../../content/profile';
+import { projectLinks, publicProfiles } from '../../content/profile';
 import { local, type Locale } from '../locale';
 import {
   Button,
@@ -46,17 +46,25 @@ function PortalLinks({ locale }: { locale: Locale }) {
       <a className="studio-portal-row" href="/about">
         <span className="studio-portal-row-title">{t('About', '关于')}</span>
         <span className="studio-portal-row-meta">
-          <span className="studio-portal-path">/about</span>
-          <ArrowUpRight className="studio-portal-arrow" aria-hidden="true" size={16} />
+          {t('Bio & career', '个人简介与经历')}
+          <ArrowRight className="studio-portal-arrow" aria-hidden="true" size={16} />
         </span>
       </a>
-      <a className="studio-portal-row" href="/vitrine" target="_blank" rel="noopener noreferrer">
-        <span className="studio-portal-row-title">Vitrine</span>
-        <span className="studio-portal-row-meta">
-          <span className="studio-portal-path">/vitrine</span>
-          <ArrowUpRight className="studio-portal-arrow" aria-hidden="true" size={16} />
-        </span>
-      </a>
+      {projectLinks.map((project) => (
+        <a
+          key={project.href}
+          className="studio-portal-row"
+          href={project.href}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <span className="studio-portal-row-title">{project.title}</span>
+          <span className="studio-portal-row-meta">
+            {project.summary[locale]}
+            <ArrowUpRight className="studio-portal-arrow" aria-hidden="true" size={16} />
+          </span>
+        </a>
+      ))}
 
       <div className="studio-portal-socials">
         {profileLinks.map((link) => (

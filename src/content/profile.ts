@@ -7,6 +7,23 @@ export const publicProfiles = {
   github: 'https://github.com/felixpy/felixpy.com',
 } as const;
 
+export const projectLinks = [
+  {
+    title: 'Vitrine',
+    href: '/vitrine',
+    domain: 'felixpy.com/vitrine',
+    summary: { en: 'Interactive 3D gallery', zh: '交互式 3D 画廊' },
+    note: 'Interactive WebGPU 3D works & TSL shaders',
+  },
+  {
+    title: 'Tailfin',
+    href: 'https://github.com/felixpy/tailfin',
+    domain: 'github.com/felixpy/tailfin',
+    summary: { en: 'Open-source flight simulator', zh: '开源飞行模拟器' },
+    note: 'Source code for a WebGPU flight simulator',
+  },
+] as const;
+
 export function getWorkYears(today = new Date()) {
   const { year, month } = biography.first.started;
   const months = (today.getFullYear() - year) * 12 + today.getMonth() + 1 - month;

@@ -672,6 +672,24 @@ a:focus-visible {
 
 /* ── Tablet Breakpoint ───────────────────────────────────────────────────── */
 
+@media (960px < width <= 1200px) {
+  .about-link-row-left {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 16px;
+  }
+
+  .about-link-name {
+    width: auto;
+    font-size: 24px;
+  }
+
+  .about-link-note {
+    grid-column: 2;
+    font-size: 14px;
+  }
+}
+
 @media (max-width: 960px) {
   .about-links-section {
     grid-template-columns: 1fr;
@@ -714,17 +732,18 @@ a:focus-visible {
 
   .about-header {
     min-height: 44px;
+    flex-wrap: wrap;
     gap: 12px;
   }
 
   .about-wordmark {
-    font-size: 21px;
+    font-size: clamp(18px, 5.5vw, 21px);
     letter-spacing: -0.3px;
   }
 
   .about-nav {
-    gap: 20px;
-    font-size: 14px;
+    gap: clamp(10px, 16vw - 42px, 20px);
+    font-size: clamp(13px, 4vw, 14px);
   }
 
   .about-nav .about-nav-active::after {
@@ -929,6 +948,7 @@ a:focus-visible {
   }
 
   .about-link-row-left {
+    flex: none;
     gap: 14px;
   }
 
@@ -944,6 +964,7 @@ a:focus-visible {
   }
 
   .about-link-row-right {
+    flex-shrink: 1;
     gap: 6px;
     font-size: 12px;
     min-width: 0;
