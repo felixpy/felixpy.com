@@ -1,6 +1,7 @@
 import { ArrowUpRight } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { aboutPage as copy } from '../content/about.ts';
+import { projectLinks } from '../content/profile.ts';
 
 const CURRENT_YEAR = Math.max(2026, new Date().getFullYear());
 const START_YEAR = copy.timelineStartYear;
@@ -35,9 +36,11 @@ export default function AboutPage() {
           </a>
           <nav className="about-nav" aria-label="Primary">
             <a href="/">Home</a>
-            <a href="/vitrine" target="_blank" rel="noopener noreferrer">
-              Vitrine
-            </a>
+            {projectLinks.map((project) => (
+              <a key={project.href} href={project.href} target="_blank" rel="noopener noreferrer">
+                {project.title}
+              </a>
+            ))}
             <a className="about-nav-active" href={copy.path} aria-current="page">
               About
             </a>
@@ -125,8 +128,8 @@ export default function AboutPage() {
           </div>
 
           <ul className="about-link-index">
-            {copy.additionalLinks.map((link) => (
-              <li key={link.num}>
+            {copy.additionalLinks.map((link, index) => (
+              <li key={link.href}>
                 <a
                   className="about-link-row"
                   href={link.href}
@@ -134,7 +137,9 @@ export default function AboutPage() {
                   rel="noopener noreferrer"
                 >
                   <span className="about-link-row-left">
-                    <span className="about-link-num">{link.num}</span>
+                    <span className="about-link-num">
+                      {String(copy.flagshipLinks.length + index + 1).padStart(2, '0')}
+                    </span>
                     <span className="about-link-name">{link.title}</span>
                     <span className="about-link-note">{link.note}</span>
                   </span>

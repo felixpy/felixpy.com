@@ -89,6 +89,33 @@ test('the PC tower exposes a 12-triangle pick proxy and skips spinning fans duri
   });
 });
 
+test('the Chinese room links describe both projects and open Tailfin source in a new tab @webgl', async ({
+  page,
+  context,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'felix-studio-v1',
+      JSON.stringify({ locale: 'zh', reducedMotion: true, quality: 'low' }),
+    ),
+  );
+  const source = 'https://github.com/felixpy/tailfin';
+  await context.route(source, (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+  await start(page);
+  await page.getByRole('button', { name: '打开个人空间面板' }).click();
+  const nav = page.getByRole('navigation', { name: '站点导航' });
+  await expect(nav.getByRole('link', { name: 'Vitrine 交互式 3D 画廊' })).toHaveAttribute(
+    'href',
+    '/vitrine',
+  );
+  const opened = page.waitForEvent('popup');
+  await nav.getByRole('link', { name: 'Tailfin 开源飞行模拟器' }).click();
+  const tab = await opened;
+  await expect(tab).toHaveURL(source);
+  await tab.close();
+  await expect(page.locator('.studio')).toHaveAttribute('data-mode', 'room');
+});
+
 test('idle desktop pre-warming shades Profile offscreen and reuses its canvas on first open @webgl', async ({
   page,
 }) => {
